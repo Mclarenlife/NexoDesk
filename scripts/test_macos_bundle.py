@@ -1,4 +1,4 @@
-"""Regression checks for bundle dependency validation; no macOS tools required."""
+"""Regression checks for bundle validation; no macOS tools required."""
 import importlib.util
 from pathlib import Path
 import struct
@@ -82,6 +82,39 @@ class DependencyValidationTests(unittest.TestCase):
         fake_library.write_text('not a dynamic library')
         with self.assertRaisesRegex(RuntimeError, 'Unresolved bundled'):
             self.verify()
+
+
+class StartupValidationTests(unittest.TestCase):
+    executable = Path('/NexoDesk.app/Contents/MacOS/NexoDesk')
+
+    def test_engine_version_is_separate_from_bundle_version(self):
+        completed = bundle.subprocess.CompletedProcess([], 0, '1.5.3\n', '')
+        with patch.dict(bundle.os.environ, {'DYLD_LIBRARY_PATH': '/developer/libs'}):
+            with patch.object(bundle.subprocess, 'run', return_value=completed) as execute:
+                record = bundle.smoke_version(self.executable)
+        self.assertEqual(record['engine_version'], '1.5.3')
+        self.assertEqual(record['stdout'], '1.5.3\n')
+        self.assertEqual(execute.call_args.args[0], [str(self.executable), '--version'])
+        self.assertEqual(execute.call_args.kwargs['timeout'], 20)
+        self.assertNotIn('DYLD_LIBRARY_PATH', execute.call_args.kwargs['env'])
+
+    def test_dyld_failure_stops_packaging(self):
+        completed = bundle.subprocess.CompletedProcess([], -6, '', 'dyld: Library not loaded')
+        with patch.object(bundle.subprocess, 'run', return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, 'Library not loaded'):
+                bundle.smoke_version(self.executable)
+
+    def test_bundle_version_does_not_satisfy_engine_check(self):
+        completed = bundle.subprocess.CompletedProcess([], 0, '0.2.0\n', '')
+        with patch.object(bundle.subprocess, 'run', return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, 'expected 1.5.3'):
+                bundle.smoke_version(self.executable)
+
+    def test_startup_timeout_stops_packaging(self):
+        timeout = bundle.subprocess.TimeoutExpired([str(self.executable), '--version'], 20)
+        with patch.object(bundle.subprocess, 'run', side_effect=timeout):
+            with self.assertRaisesRegex(RuntimeError, 'timed out after 20s'):
+                bundle.smoke_version(self.executable)
 
 
 if __name__ == '__main__':

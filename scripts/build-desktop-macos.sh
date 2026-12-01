@@ -28,9 +28,10 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Run this script on an Apple Silicon Mac, outside Rosetta.'
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail '--jobs must be positive'
 [[ "$VERSION" =~ ^[0-9A-Za-z.-]+$ ]] || fail 'Invalid version'
-for tool in xcrun xcodebuild codesign lipo otool install_name_tool hdiutil ditto git python3 cargo rustup go cmake pkg-config pod; do
+for tool in xcrun xcodebuild codesign lipo otool install_name_tool hdiutil ditto git python3 cargo rustup go cmake pkg-config pod nasm; do
   command -v "$tool" >/dev/null || fail "Missing build tool: $tool"
 done
+[[ "$(nasm --version)" == 'NASM version 2.16.03 '* ]] || fail 'Install the pinned NASM 2.16.03 build dependency'
 [[ -x "$FLUTTER_ROOT/bin/flutter" ]] || fail 'Provide an isolated Flutter 3.44.9 SDK with --flutter-root'
 SOURCE="$(cd "$SOURCE" && pwd)"
 FLUTTER_ROOT="$(cd "$FLUTTER_ROOT" && pwd)"

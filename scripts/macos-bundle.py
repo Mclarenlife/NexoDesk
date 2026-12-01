@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+ENGINE_VERSION = '1.5.3'
 MACHO_MAGICS = {bytes.fromhex(s) for s in ('feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
 
 
@@ -161,6 +162,34 @@ def sign(app, binaries, identity, entitlements):
     return details
 
 
+def smoke_version(executable):
+    # This pinned core handles --version before server/GUI startup. Execute the
+    # signed app itself to exercise dyld and the real native entry point.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith('DYLD_') and key != 'LD_PRELOAD'}
+    timeout_seconds = 20
+    with tempfile.TemporaryDirectory(prefix='nexodesk-version-') as temporary:
+        environment['HOME'] = temporary
+        try:
+            result = subprocess.run(
+                [str(executable), '--version'], cwd=temporary, env=environment,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, errors='replace', timeout=timeout_seconds, check=False)
+        except subprocess.TimeoutExpired as error:
+            # subprocess.run kills and waits for the timed-out direct child.
+            raise RuntimeError(f'Signed app --version timed out after {timeout_seconds}s') from error
+    reported = result.stdout.strip()
+    if result.returncode != 0:
+        raise RuntimeError(f'Signed app --version exited {result.returncode}: '
+                           f'{result.stdout[-2000:]}\n{result.stderr[-4000:]}')
+    if reported != ENGINE_VERSION:
+        raise RuntimeError(f'Signed app reported engine version {reported!r}, expected {ENGINE_VERSION}')
+    print(f'Signed app startup check passed: engine {reported}')
+    return {'command': f'Contents/MacOS/{executable.name} --version',
+            'timeout_seconds': timeout_seconds, 'returncode': result.returncode,
+            'stdout': result.stdout, 'stderr': result.stderr, 'engine_version': reported}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('source', 'app', 'core', 'service', 'helper', 'output-dir'):
@@ -226,6 +255,7 @@ def main():
                  'src/bridge_generated.io.rs', 'flutter/pubspec.yaml', 'flutter/pubspec.lock',
                  'flutter/lib/generated_bridge.dart', 'flutter/lib/generated_bridge.freezed.dart']
     record = {'product': 'NexoDesk', 'version': args.version, 'architecture': 'arm64',
+              'expected_engine_version': ENGINE_VERSION,
               'minimum_macos': '12.3', 'created_utc': datetime.now(timezone.utc).isoformat(),
               'features': ['flutter', 'screencapturekit'], 'hardware_codec': False,
               'release_profile': {'lto': os.environ.get('CARGO_PROFILE_RELEASE_LTO', 'true'),
@@ -241,7 +271,11 @@ def main():
     build_json = resources / 'NEXODESK-BUILD.json'
     build_json.write_text(json.dumps(record, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     signature = sign(app, binaries, args.signing_identity, source / 'flutter/macos/Runner/Release.entitlements')
-    # The report outside the signed app contains final hashes/signature details.
+    smoke = smoke_version(executable)
+    # Keep the post-signing report outside the sealed app; do not invalidate its
+    # resource signature by adding the result to the in-app build record.
+    record['smoke_check'] = smoke
+    record['engine_version'] = smoke['engine_version']
     record['codesign'] = signature
     record['signed_mach_o_sha256'] = {path.relative_to(app).as_posix(): digest(path) for path in binaries}
     report_path = output / (basename + '-build.json')

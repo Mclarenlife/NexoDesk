@@ -16,6 +16,7 @@
 | Rust | `1.98.1`，目标 `aarch64-apple-darwin` |
 | Go | CI 固定 `1.27.4`，至少满足项目 `go.mod` 的 1.26 |
 | vcpkg | `9e593bb18ea69cc5095e012465dcd675a822ed0d` |
+| NASM | `2.16.03`；上游音视频端口即使在 arm64 构建也会检查此工具 |
 | flutter_rust_bridge_codegen | `1.80.1`，启用 `uuid` |
 | cargo-expand | `1.0.95` |
 
@@ -61,6 +62,8 @@ vcpkg 仅构建 `aom`、`libvpx`、`libyuv`、`opus`、`libjpeg-turbo`，以静�
 `macos-bundle.py` 检查应用身份、Flutter 资源和引擎来源，将 `nexodesk-helper` 与 `service` 放入 `Contents/MacOS`。辅助程序随主进程启动，打包不会安装服务。脚本将可能包含多架构的 Flutter 框架裁剪为 arm64，再检查每个 Mach-O 的最低系统版本及动态库引用，拒绝 `/opt/homebrew` 等构建机器路径泄漏、逃出应用的链接、缺失 arm64 和未打包依赖。
 
 默认使用本机自用 ad-hoc 签名：关闭 hardened runtime，逐个从内向外签名，最后运行严格签名验证。它验证应用完整性，不具备 Developer ID 身份，也未通过 Apple 公证。Gatekeeper 首次打开的处理见 `Mac测试说明.md`。可以通过 `--signing-identity 'Developer ID Application: ...'` 使用已安装的签名身份；该分支开启 hardened runtime，但本脚本仍不申请、上传或宣称已完成公证。
+
+签名后，脚本实际执行应用主程序的 `--version`，限时 20 秒，要求正常退出并准确输出 Rust 引擎版本 `1.5.3`。该命令在固定上游源码中先于远控服务和 Flutter 界面启动返回，不启动远控或请求录屏等系统权限。检查清除 `DYLD_*` 注入变量并使用临时工作目录；真实 stdout、stderr、退出码记入应用外的构建报告，不改动已签名资源。此检查证明签名后的程序能完成动态加载并进入 Rust 核心；应用包版本仍为 `0.2.0-preview`，不能替代双机功能测试。
 
 成功后 `dist/macos` 包含：
 

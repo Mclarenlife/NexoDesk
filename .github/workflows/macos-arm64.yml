@@ -44,6 +44,8 @@ jobs:
       FLUTTER_ROOT: ${{ github.workspace }}/.tools/mac-ci/flutter
       VCPKG_ROOT: ${{ github.workspace }}/.tools/mac-ci/vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.tools/mac-ci/vcpkg-cache
+      NASM_ROOT: ${{ github.workspace }}/.tools/mac-ci/nasm-2.16.03
+      NEXODESK_CACHE_PREFIX: macos15-arm64-rust1.98.1-flutter3.44.9-nasm2.16.03-vcpkg9e593bb-v2
       MACOSX_DEPLOYMENT_TARGET: '12.3'
       NEXODESK_SOURCE: ${{ github.workspace }}/.tools/rustdesk-macos/rustdesk-1.5.3
 
@@ -55,6 +57,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify native Apple Silicon runner
+        id: host
         run: |
           set -euo pipefail
           test "$(uname -s)" = Darwin
@@ -62,6 +65,7 @@ jobs:
           mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$PUB_CACHE" "$VCPKG_DEFAULT_BINARY_CACHE" .tools/mac-ci/logs
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           xcodebuild -version
+          echo "toolchain=$( { sw_vers -buildVersion; xcodebuild -version; } | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           xcrun --sdk macosx --show-sdk-path
           df -h "$GITHUB_WORKSPACE"
           python3 -m unittest discover -s scripts -p test_macos_bundle.py
@@ -73,16 +77,24 @@ jobs:
           architecture: arm64
           cache: true
 
-      - name: Restore native dependency and bridge tool caches
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Restore native dependency and compilation caches
+        id: cache-restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             .tools/mac-ci/cargo/registry
             .tools/mac-ci/cargo/git
             .tools/mac-ci/pub-cache
             .tools/mac-ci/vcpkg-cache
+            .tools/mac-ci/target
+            .tools/mac-ci/nasm-2.16.03
             .tools/macos/bridge-tools
-          key: macos15-arm64-rust1.98.1-flutter3.44.9-vcpkg9e593bb-v1-${{ hashFiles('scripts/build-desktop-macos.sh', 'scripts/prepare-macos-build.py', 'desktop/patches/**') }}
+          key: ${{ env.NEXODESK_CACHE_PREFIX }}-${{ steps.host.outputs.toolchain }}-${{ hashFiles('scripts/build-desktop-macos.sh', 'scripts/prepare-macos-build.py', 'desktop/patches/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # Reuse failed runs only within the same pinned native toolchain.
+          # Cargo fingerprints and vcpkg package ABIs invalidate changed inputs.
+          restore-keys: |
+            ${{ env.NEXODESK_CACHE_PREFIX }}-${{ steps.host.outputs.toolchain }}-${{ hashFiles('scripts/build-desktop-macos.sh', 'scripts/prepare-macos-build.py', 'desktop/patches/**') }}-
+            ${{ env.NEXODESK_CACHE_PREFIX }}-${{ steps.host.outputs.toolchain }}-
 
       - name: Install native build tools
         run: |
@@ -99,6 +111,31 @@ jobs:
           rustc --version
           go version
           pod --version
+
+      - name: Build verified NASM 2.16.03 for arm64
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$NASM_ROOT/bin/nasm" ]]; then
+            archive="$RUNNER_TEMP/nexodesk-nasm-2.16.03.tar.gz"
+            build_dir="$RUNNER_TEMP/nexodesk-nasm-build"
+            curl --fail --location --silent --show-error --retry 3 \
+              https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.gz \
+              --output "$archive"
+            echo "5bc940dd8a4245686976a8f7e96ba9340a0915f2d5b88356874890e207bdb581  $archive" | shasum -a 256 --check
+            mkdir -p "$build_dir"
+            tar -xzf "$archive" -C "$build_dir"
+            (
+              cd "$build_dir/nasm-2.16.03"
+              CC="$(xcrun --find clang)" CFLAGS='-O2 -arch arm64' LDFLAGS='-arch arm64' \
+                sh ./configure --prefix="$NASM_ROOT"
+              make -j2
+              make install
+            ) 2>&1 | tee .tools/mac-ci/logs/nasm-build.log
+          fi
+          [[ "$("$NASM_ROOT/bin/nasm" --version)" == 'NASM version 2.16.03 '* ]]
+          test "$(lipo -archs "$NASM_ROOT/bin/nasm")" = arm64
+          "$NASM_ROOT/bin/nasm" --version
+          echo "$NASM_ROOT/bin" >> "$GITHUB_PATH"
 
       - name: Install verified Flutter 3.44.9 arm64 SDK
         run: |
@@ -183,7 +220,27 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: NexoDesk-macos-arm64-logs-${{ github.run_number }}-${{ github.run_attempt }}
-          path: .tools/mac-ci/logs/*.log
+          # Explicit diagnostic files only; never upload Cargo credentials,
+          # Git configuration, runtime data or a whole dependency directory.
+          path: |
+            .tools/mac-ci/logs/*.log
+            .tools/mac-ci/vcpkg/buildtrees/**/*.log
+            .tools/mac-ci/vcpkg/buildtrees/**/vcpkg_abi_info.txt
+            .tools/mac-ci/vcpkg/installed/vcpkg/issue_body.md
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Save completed dependency work even after build failure
+        if: always() && steps.cache-restore.outputs.cache-primary-key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .tools/mac-ci/cargo/registry
+            .tools/mac-ci/cargo/git
+            .tools/mac-ci/pub-cache
+            .tools/mac-ci/vcpkg-cache
+            .tools/mac-ci/target
+            .tools/mac-ci/nasm-2.16.03
+            .tools/macos/bridge-tools
+          key: ${{ steps.cache-restore.outputs.cache-primary-key }}
