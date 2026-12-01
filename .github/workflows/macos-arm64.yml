@@ -2,6 +2,15 @@ name: Build NexoDesk for Apple Silicon
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Free standard Apple Silicon runner
+        type: choice
+        required: true
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   push:
     branches: [main]
     paths:
@@ -19,14 +28,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-arm64-${{ github.ref }}
+  group: macos-arm64-${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Apple Silicon / macOS 12.3+
-    # GitHub's macos-15 standard image is ARM64; never use macos-15-intel.
-    runs-on: macos-15
+    # Both labels are free standard ARM64 images for public repositories.
+    # Normalize the input so API dispatches cannot select Intel or paid runners.
+    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 180
     defaults:
       run:
@@ -45,7 +55,7 @@ jobs:
       VCPKG_ROOT: ${{ github.workspace }}/.tools/mac-ci/vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.tools/mac-ci/vcpkg-cache
       NASM_ROOT: ${{ github.workspace }}/.tools/mac-ci/nasm-2.16.03
-      NEXODESK_CACHE_PREFIX: macos15-arm64-rust1.98.1-flutter3.44.9-nasm2.16.03-vcpkg9e593bb-v2
+      NEXODESK_CACHE_PREFIX: ${{ inputs.runner == 'macos-26' && 'macos26' || 'macos15' }}-arm64-rust1.98.1-flutter3.44.9-nasm2.16.03-vcpkg9e593bb-v2
       MACOSX_DEPLOYMENT_TARGET: '12.3'
       NEXODESK_SOURCE: ${{ github.workspace }}/.tools/rustdesk-macos/rustdesk-1.5.3
 
