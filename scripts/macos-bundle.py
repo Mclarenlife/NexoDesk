@@ -53,13 +53,24 @@ def load_commands(path):
 
 
 def dependencies(path):
-    return [line.strip().split(' (compatibility version', 1)[0]
-            for line in run('otool', '-L', path).splitlines()[1:] if line.strip()]
+    # `otool -L` also lists LC_ID_DYLIB, which describes the library itself.
+    # Only actual load commands impose a dependency on another image.
+    return re.findall(
+        r'cmd LC_(?:LOAD_DYLIB|LOAD_WEAK_DYLIB|REEXPORT_DYLIB|LOAD_UPWARD_DYLIB|LAZY_LOAD_DYLIB)'
+        r'\s+cmdsize \d+\s+name (.+?) \(offset', run('otool', '-l', path))
+
+
+def is_executable(path):
+    with path.open('rb') as stream:
+        header = stream.read(16)
+    if len(header) != 16 or header[:4] != bytes.fromhex('cffaedfe'):
+        raise RuntimeError(f'Expected a thinned arm64 Mach-O header: {path}')
+    return int.from_bytes(header[12:16], 'little') == 2  # MH_EXECUTE
 
 
 def verify_links(app, main, binaries):
-    main_rpaths, _ = load_commands(main)
     records = []
+    images = {}
     for binary in binaries:
         if run('lipo', '-archs', binary) != 'arm64':
             raise RuntimeError(f'Expected arm64-only Mach-O: {binary}')
@@ -69,26 +80,65 @@ def verify_links(app, main, binaries):
         version = tuple((list(map(int, minimum.split('.'))) + [0, 0])[:3])
         if version > (12, 3, 0):
             raise RuntimeError(f'{binary} requires macOS {minimum}, newer than advertised 12.3')
-        def expand(value, loader):
-            return Path(value.replace('@loader_path', str(loader.parent))
-                        .replace('@executable_path', str(main.parent)))
-        search_paths = [expand(value, binary) for value in local_rpaths]
-        search_paths += [expand(value, main) for value in main_rpaths]
-        search_paths.append(app / 'Contents/Frameworks')
         links = dependencies(binary)
-        for link in links:
-            if link.startswith(('/System/Library/', '/usr/lib/')):
-                continue
-            if link.startswith('@rpath/'):
-                candidates = [folder / link[len('@rpath/'):] for folder in search_paths]
-            elif link.startswith(('@loader_path/', '@executable_path/')):
-                candidates = [expand(link, binary)]
-            else:
-                raise RuntimeError(f'Nonrelocatable dependency in {binary}: {link}')
-            if not any(candidate.is_file() and candidate.resolve().is_relative_to(app) for candidate in candidates):
-                raise RuntimeError(f'Unresolved bundled dependency in {binary}: {link}')
+        images[binary.resolve()] = (local_rpaths, links, is_executable(binary))
         records.append({'path': binary.relative_to(app).as_posix(), 'architecture': 'arm64',
                         'minimum_macos': minimum, 'dependencies': links})
+
+    def expand(value, loader, executable):
+        if value == '@loader_path' or value.startswith('@loader_path/'):
+            return loader.parent / value[len('@loader_path'):].lstrip('/')
+        if value == '@executable_path' or value.startswith('@executable_path/'):
+            return executable.parent / value[len('@executable_path'):].lstrip('/')
+        if value.startswith(('/System/Library/', '/usr/lib/')):
+            return Path(value)
+        # Absolute build-machine rpaths are not needed by this self-contained
+        # bundle, and must not accidentally make a CI-only dependency resolve.
+        raise RuntimeError(f'Nonrelocatable load path in {loader}: {value}')
+
+    visited = set()
+    loaded = set()
+
+    def visit(binary, executable, inherited_rpaths=(), ancestors=frozenset()):
+        binary = binary.resolve()
+        if binary in ancestors:
+            return  # A dylib dependency cycle already on this load chain.
+        local_rpaths, links, _ = images[binary]
+        # dyld searches LC_RPATH entries along the chain of loading images.
+        # Frameworks is not an automatic @rpath fallback. A helper executable
+        # starts a separate chain and cannot borrow the GUI's runpaths.
+        paths = [expand(value, binary, executable).resolve() for value in local_rpaths]
+        paths = tuple(dict.fromkeys(paths + list(inherited_rpaths)))
+        context = (binary, executable, paths)
+        if context in visited:
+            return
+        visited.add(context)
+        loaded.add(binary)
+        for link in links:
+            if link.startswith(('/System/Library/', '/usr/lib/')):
+                continue  # System images can reside only in the dyld cache.
+            if link.startswith('@rpath/'):
+                candidates = [folder / link[len('@rpath/'):] for folder in paths]
+            elif link.startswith(('@loader_path/', '@executable_path/')):
+                candidates = [expand(link, binary, executable)]
+            else:
+                raise RuntimeError(f'Nonrelocatable dependency in {binary}: {link}')
+            target = next((path.resolve() for path in candidates if path.is_file()), None)
+            if target is None or not target.is_relative_to(app) or target not in images:
+                raise RuntimeError(f'Unresolved bundled Mach-O dependency in {binary}: {link}')
+            visit(target, executable, paths, ancestors | {binary})
+
+    main = main.resolve()
+    if main not in images or not images[main][2]:
+        raise RuntimeError('The main bundle executable is not an MH_EXECUTE image')
+    for binary, (_, _, executable_image) in images.items():
+        if executable_image:
+            visit(binary, binary)
+    # Some plugins/native assets are dlopen'd by the GUI rather than statically
+    # linked. Check their dependencies in that explicit host context as well.
+    main_rpaths = tuple(expand(value, main, main).resolve() for value in images[main][0])
+    for binary in images.keys() - loaded:
+        visit(binary, main, main_rpaths)
     return records
 
 

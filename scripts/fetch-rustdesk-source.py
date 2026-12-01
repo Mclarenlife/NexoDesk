@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -48,7 +49,11 @@ def main():
         target = (root / relative).resolve()
         if not target.is_relative_to(root) or relative.is_absolute():
             raise RuntimeError('Unsafe upstream path')
+        if entry['mode'] not in ('100644', '100755'):
+            raise RuntimeError('Unsupported upstream file mode: ' + entry['path'])
         if target.is_file() and blob_hash(target.read_bytes()) == entry['sha']:
+            if os.name != 'nt':
+                target.chmod(int(entry['mode'], 8) & 0o777)
             return
         url = f'https://raw.githubusercontent.com/{args.repository}/{args.commit}/{entry["path"]}'
         for attempt in range(4):
@@ -60,6 +65,8 @@ def main():
                     raise RuntimeError('Upstream Git blob verification failed: '+entry['path'])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
+                if os.name != 'nt':
+                    target.chmod(int(entry['mode'], 8) & 0o777)
                 return
             except Exception:
                 if attempt == 3:
