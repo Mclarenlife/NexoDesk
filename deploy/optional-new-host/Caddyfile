@@ -1,0 +1,8 @@
+# Optional NEW host only, with free TCP 80/443. Not for the current nginx host.
+# The API unit uses the same origin: https://desk.mclary.site.
+desk.mclary.site {
+    encode gzip
+    reverse_proxy 127.0.0.1:19440 {
+        header_up X-Real-IP {remote_host}
+    }
+}

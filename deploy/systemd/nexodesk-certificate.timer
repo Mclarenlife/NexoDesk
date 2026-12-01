@@ -1,0 +1,10 @@
+[Unit]
+Description=Check NexoDesk certificate renewal twice daily
+
+[Timer]
+OnCalendar=*-*-* 03,15:40:00
+Persistent=true
+RandomizedDelaySec=20min
+
+[Install]
+WantedBy=timers.target

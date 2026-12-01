@@ -1,0 +1,37 @@
+[Unit]
+Description=NexoDesk RustDesk relay server (hbbr)
+After=network-online.target nexodesk-hbbs.service nexodesk-rustdesk-ports.service
+Wants=network-online.target nexodesk-hbbs.service
+Requires=nexodesk-rustdesk-ports.service
+
+[Service]
+Type=simple
+User=nexodesk-rustdesk
+Group=nexodesk-rustdesk
+WorkingDirectory=/var/lib/nexodesk-rustdesk
+StateDirectory=nexodesk-rustdesk
+StateDirectoryMode=0700
+# Never let hbbr generate a second key while hbbs is initializing.
+ExecStartPre=/usr/bin/test -s /var/lib/nexodesk-rustdesk/id_ed25519
+ExecStartPre=/usr/bin/test -s /var/lib/nexodesk-rustdesk/id_ed25519.pub
+ExecStart=/opt/nexodesk/rustdesk/hbbr -k _
+# Values are binary megabits/s in RustDesk 1.1.16. Leave headroom on 3 Mbps.
+Environment=TOTAL_BANDWIDTH=2.3
+Environment=SINGLE_BANDWIDTH=2.3
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nexodesk-rustdesk
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

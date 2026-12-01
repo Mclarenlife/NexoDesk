@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="NexoDesk 私有设备管理工作台">
+  <title>NexoDesk · 私有设备工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="boot" class="boot" role="status"><span class="brand-mark">N</span><p>正在连接你的工作台…</p></div>
+
+  <main id="login-view" class="login-view" hidden>
+    <section class="login-story" aria-label="NexoDesk 简介">
+      <a class="brand brand-light" href="/" aria-label="NexoDesk 首页"><span class="brand-mark">N</span><span>NexoDesk<span class="brand-caption">PRIVATE WORKSPACE</span></span></a>
+      <div class="login-copy"><p class="eyebrow">你的设备，始终触手可及</p><h1>连接工作，<br>也连接生活。</h1><p class="login-description">一个只属于你的设备工作台。查看设备状态，管理远程操作，把熟悉的电脑带在身边。</p><div class="network-art" aria-hidden="true"><span class="art-node node-top">MAC</span><span class="art-line line-one"></span><span class="art-hub">N</span><span class="art-line line-two"></span><span class="art-node node-bottom">WIN</span><span class="art-label">YOUR PRIVATE NETWORK</span></div></div>
+      <p class="login-footer">远程桌面由 RustDesk 提供 · 设备管理由 NexoDesk 提供</p>
+    </section>
+    <section class="login-form-area">
+      <form id="login-form" class="login-form">
+        <span class="section-kicker">OWNER ACCESS</span><h2>欢迎回来</h2><p class="muted">使用管理员密码进入私有工作台。</p>
+        <label for="password">管理员密码</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="72" placeholder="输入你的密码">
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" class="button primary login-submit" type="submit">进入工作台 <span aria-hidden="true">→</span></button>
+        <p class="login-hint">没有公开注册入口。管理员密码由服务端初始化时设置。</p>
+      </form>
+    </section>
+  </main>
+
+  <div id="app-view" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">N</span><span>NexoDesk<span class="brand-caption">私有设备工作台</span></span></a>
+      <span class="nav-label">工作空间</span>
+      <nav class="navigation" aria-label="主导航">
+        <button class="nav-item selected" type="button" data-page="devices" aria-current="page"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>我的设备 <span id="nav-device-count" class="nav-count">0</span></button>
+        <button class="nav-item" type="button" data-page="activity"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2-5M4 4v5h5m3-1v5l3 2"/></svg>操作记录</button>
+        <button class="nav-item" type="button" data-page="guide"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 3h11l3 3v15H5zM9 9h6m-6 4h6m-6 4h4"/></svg>接入指南</button>
+      </nav>
+      <div class="sidebar-note"><span class="small-dot"></span><strong>为个人使用而设计</strong><p>远程画面优先直连。中继时降低画质，可节省服务器带宽。</p></div>
+      <div class="owner"><span class="avatar">我</span><span><strong>设备所有者</strong><small>个人管理员</small></span><button id="logout" class="icon-button" type="button" title="退出登录" aria-label="退出登录"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 5H4v14h5m6-14 5 7-5 7m-7-7h12"/></svg></button></div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar"><span class="breadcrumb">工作空间 <span>/</span> <strong id="breadcrumb-current">我的设备</strong></span><div class="sync-state"><span id="sync-dot" class="small-dot"></span><span id="sync-label">准备同步</span><button id="refresh" class="icon-button" type="button" title="立即刷新" aria-label="立即刷新"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-5L3 8m0-5v5h5m-4 6a8 8 0 0 0 14 5l3-3m0 5v-5h-5"/></svg></button></div></header>
+      <main class="main-content">
+        <div id="page-error" class="banner error-banner" role="alert" hidden></div>
+
+        <section id="page-devices" class="page">
+          <div class="page-heading"><div><span class="section-kicker">DEVICE OVERVIEW</span><h1>我的设备</h1><p class="muted">熟悉的每一台电脑，都在这里。</p></div><button id="add-device" class="button primary" type="button"><span aria-hidden="true">＋</span> 添加设备</button></div>
+          <div class="stats-grid" aria-label="设备概况">
+            <article class="stat-card"><span>已绑定设备</span><strong id="stat-total">0</strong><small>当前有效的设备身份</small></article>
+            <article class="stat-card"><span><i class="small-dot"></i> Agent 在线</span><strong id="stat-online">0</strong><small>最近 90 秒内收到心跳</small></article>
+            <article class="stat-card"><span><i class="small-dot neutral"></i> Agent 离线</span><strong id="stat-offline">0</strong><small>等待设备再次连接</small></article>
+            <article class="stat-card"><span>已开启电源操作</span><strong id="stat-power">0</strong><small>其余设备只模拟电源指令</small></article>
+          </div>
+          <div class="section-toolbar"><div class="filters" role="group" aria-label="设备状态筛选"><button class="filter selected" type="button" data-filter="all" aria-pressed="true">全部设备</button><button class="filter" type="button" data-filter="online" aria-pressed="false">在线</button><button class="filter" type="button" data-filter="offline" aria-pressed="false">离线</button><button class="filter" type="button" data-filter="revoked" aria-pressed="false">已解绑</button></div><label class="search-box"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="device-search" type="search" placeholder="搜索设备名称或 ID" aria-label="搜索设备名称或 ID"></label></div>
+          <div id="device-list" class="device-grid" aria-live="polite"></div>
+          <div id="devices-empty" class="empty-state" hidden><span class="empty-symbol" aria-hidden="true">⌘</span><h2 id="empty-title">让第一台设备加入工作台</h2><p id="empty-description">创建一次性注册码，在你的电脑上运行 Agent，即可查看在线状态和发送管理指令。</p><button id="empty-add-device" class="button secondary" type="button">添加第一台设备</button></div>
+          <div class="notice"><span class="notice-icon" aria-hidden="true">i</span><p><strong>这里显示的是 Agent 状态。</strong> 它不代表 RustDesk 已就绪。远程桌面与文件传输，请在 RustDesk 客户端中使用设备 ID 连接。</p></div>
+        </section>
+
+        <section id="page-activity" class="page" hidden>
+          <div class="page-heading"><div><span class="section-kicker">ACTIVITY</span><h1>操作记录</h1><p class="muted">跟进每条指令，了解它实际进行到了哪一步。</p></div></div>
+          <div class="panel"><div class="panel-heading"><h2>最近指令</h2><span class="muted small">由服务端返回最近记录</span></div><div class="table-wrap"><table><thead><tr><th>设备 / 指令</th><th>状态</th><th>提交时间</th><th>结果</th></tr></thead><tbody id="commands-body"></tbody></table></div><p id="commands-empty" class="table-empty">尚未发送指令。</p></div>
+          <div class="notice"><span class="notice-icon" aria-hidden="true">i</span><p>“系统已接受”只表示操作系统接受了电源请求；“结果未知”表示设备未返回结果。两者都不能证明设备已经关机或重启。解绑只能撤销 Agent 管理凭证，已送达的任务无法保证撤回。</p></div>
+          <div class="panel"><div class="panel-heading"><h2>审计日志</h2><span class="muted small">注册、授权与管理操作</span></div><div id="audit-list" class="audit-list"></div><p id="audit-empty" class="table-empty">暂无审计记录。</p></div>
+        </section>
+
+        <section id="page-guide" class="page" hidden>
+          <div class="page-heading"><div><span class="section-kicker">GET CONNECTED</span><h1>接入指南</h1><p class="muted">先连接远程桌面，再加入设备管理。</p></div></div>
+          <div class="guide-grid">
+            <article class="guide-card"><span class="step-number">01</span><h2>配置 RustDesk</h2><p>在控制端和被控端安装官方 RustDesk 客户端，配置自己的 ID 服务地址、中继地址和服务端公钥。</p><ul><li>OSS 部署的 API Server 留空。</li><li>为被控端设置独立的访问密码。</li><li>Mac 需要授予屏幕录制与辅助功能权限。</li></ul><span class="guide-tag">负责远程桌面与文件传输</span></article>
+            <article class="guide-card"><span class="step-number">02</span><h2>绑定设备 Agent</h2><p>点击“添加设备”创建一次性注册码，将它保存在目标电脑的本地文件，再运行 Agent 完成注册。</p><ul><li>注册码 10 分钟内有效，只能使用一次。</li><li>管理服务地址：<code id="guide-server"></code></li><li>完整启动命令见项目的 Agent 使用文档。</li></ul><span class="guide-tag">负责在线状态与管理指令</span></article>
+            <article class="guide-card"><span class="step-number">03</span><h2>验证后再开启电源操作</h2><p>Agent 默认仅模拟关机和重启。完成连接与状态查询验证后，再在目标设备显式开启电源操作。</p><ul><li>真实电源操作需要目标系统的相应权限。</li><li>关机前先保存工作，确认有恢复连接的方法。</li><li>设备解绑会立即撤销它的管理凭证。</li></ul><span class="guide-tag">默认模拟 · 每次操作需确认</span></article>
+          </div>
+          <div class="panel guide-facts"><h2>使用前需要知道</h2><div><strong>3Mbps 中继带宽</strong><p>优先使用 P2P 直连；穿透失败时，中继速度受服务器带宽限制。先降低分辨率、画质和帧率，避免同时传输大文件。</p></div><div><strong>远程开机</strong><p>WoL 需要局域网内可发送魔术包的路由器或常开设备。路由器联动尚未接入此版本；支持 WoL 不等于可以直接从公网安全唤醒。</p></div><div><strong>管理绑定与桌面权限</strong><p>NexoDesk 的设备绑定只约束管理指令。RustDesk 会话访问仍由客户端的密码、权限与服务端配置控制。</p></div></div>
+        </section>
+        <footer class="workspace-footer"><span>NexoDesk <span class="version-label">预览版</span></span><span>私人设备 · 明确授权 · 可追踪操作</span></footer>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="enroll-dialog" class="modal" aria-labelledby="enroll-title"><div class="modal-topline"><span class="section-kicker">ADD A DEVICE</span><button class="icon-button" type="button" data-close="enroll-dialog" aria-label="关闭添加设备窗口">×</button></div><h2 id="enroll-title">连接一台新设备</h2><p class="muted">将注册码保存到目标设备，用 Agent 完成一次性绑定。</p><label for="enroll-token">一次性注册码</label><div class="token-row"><input id="enroll-token" type="text" readonly autocomplete="off" spellcheck="false"><button id="copy-token" class="button secondary" type="button">复制</button></div><p id="enroll-expiry" class="token-expiry"></p><div class="banner warning-banner">注册码仅在此展示。请勿公开或发给他人；使用一次或到期后自动失效。关闭窗口后无法重新查看。</div><ol class="enroll-steps"><li>复制注册码，保存为目标电脑上的文本文件。</li><li>按照 Agent 使用文档指定管理服务地址与注册码文件。</li><li>注册成功后，设备会自动出现在列表中。</li></ol><div class="modal-actions"><button class="button primary" type="button" data-close="enroll-dialog">已保存，完成</button></div></dialog>
+
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title"><div class="modal-topline"><span class="section-kicker">CONFIRM ACTION</span><button class="icon-button" type="button" data-close="confirm-dialog" aria-label="取消操作">×</button></div><h2 id="confirm-title">确认操作</h2><p id="confirm-description" class="muted"></p><div id="confirm-details" class="confirm-device"></div><div id="confirm-warning" class="banner warning-banner"></div><p id="confirm-error" class="form-error" role="alert" hidden></p><div class="modal-actions"><button class="button secondary" type="button" data-close="confirm-dialog">取消</button><button id="confirm-submit" class="button danger" type="button">确认</button></div></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

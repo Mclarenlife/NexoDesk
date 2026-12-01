@@ -1,0 +1,33 @@
+[Unit]
+Description=NexoDesk private device management
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nexodesk
+Group=nexodesk
+WorkingDirectory=/var/lib/nexodesk
+StateDirectory=nexodesk
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/nexodesk/server.env
+Environment=GOMEMLIMIT=192MiB
+ExecStart=/opt/nexodesk/bin/nexodesk-server --listen 127.0.0.1:19440 --data /var/lib/nexodesk --origin https://desk.mclary.site --trust-proxy
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nexodesk
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

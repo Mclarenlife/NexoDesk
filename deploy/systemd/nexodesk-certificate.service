@@ -1,0 +1,14 @@
+[Unit]
+Description=Maintain NexoDesk dedicated TLS certificate
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/opt/nexodesk/bin/lego run --accept-tos --account-id nexodesk --domains desk.mclary.site --http --http.webroot /var/www/nexodesk-acme --path /var/lib/nexodesk-acme
+ExecStartPost=/usr/sbin/nginx -t
+ExecStartPost=/usr/bin/systemctl reload nginx
+NoNewPrivileges=true
+PrivateTmp=true
+TimeoutStartSec=15min

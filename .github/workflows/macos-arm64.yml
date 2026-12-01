@@ -1,0 +1,188 @@
+name: Build NexoDesk for Apple Silicon
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-arm64.yml
+      - scripts/**
+      - desktop/**
+      - cmd/nexodesk-helper/**
+      - internal/agent/**
+      - internal/desktopbootstrap/**
+      - internal/protocol/**
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Apple Silicon / macOS 12.3+
+    # GitHub's macos-15 standard image is ARM64; never use macos-15-intel.
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      CI: 'true'
+      RUSTUP_TOOLCHAIN: 1.98.1
+      RUSTUP_HOME: ${{ github.workspace }}/.tools/mac-ci/rustup
+      CARGO_HOME: ${{ github.workspace }}/.tools/mac-ci/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.tools/mac-ci/target
+      CARGO_BUILD_JOBS: '2'
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      PUB_CACHE: ${{ github.workspace }}/.tools/mac-ci/pub-cache
+      FLUTTER_ROOT: ${{ github.workspace }}/.tools/mac-ci/flutter
+      VCPKG_ROOT: ${{ github.workspace }}/.tools/mac-ci/vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.tools/mac-ci/vcpkg-cache
+      MACOSX_DEPLOYMENT_TARGET: '12.3'
+      NEXODESK_SOURCE: ${{ github.workspace }}/.tools/rustdesk-macos/rustdesk-1.5.3
+
+    steps:
+      - name: Check out NexoDesk
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify native Apple Silicon runner
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$PUB_CACHE" "$VCPKG_DEFAULT_BINARY_CACHE" .tools/mac-ci/logs
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-path
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Set up Go 1.27.4 for arm64
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+          architecture: arm64
+          cache: true
+
+      - name: Restore native dependency and bridge tool caches
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            .tools/mac-ci/cargo/registry
+            .tools/mac-ci/cargo/git
+            .tools/mac-ci/pub-cache
+            .tools/mac-ci/vcpkg-cache
+            .tools/macos/bridge-tools
+          key: macos15-arm64-rust1.98.1-flutter3.44.9-vcpkg9e593bb-v1-${{ hashFiles('scripts/build-desktop-macos.sh', 'scripts/prepare-macos-build.py', 'desktop/patches/**') }}
+
+      - name: Install native build tools
+        run: |
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          for formula in cmake pkg-config gnu-sed llvm cocoapods; do
+            if ! brew list --versions "$formula" >/dev/null 2>&1; then
+              brew install "$formula"
+            fi
+          done
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.98.1 --profile minimal --component rustfmt --target aarch64-apple-darwin
+          rustc --version
+          go version
+          pod --version
+
+      - name: Install verified Flutter 3.44.9 arm64 SDK
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/nexodesk-flutter-3.44.9-arm64.zip"
+          curl --fail --location --silent --show-error --retry 3 \
+            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.44.9-stable.zip \
+            --output "$archive"
+          echo "9b5849dec51d5f6f9ee55f5e8fb67d07236369e2f5ab4c834a9a81d96f826dc0  $archive" | shasum -a 256 --check
+          ditto -x -k "$archive" "$(dirname "$FLUTTER_ROOT")"
+          rm "$archive"
+          echo "$FLUTTER_ROOT/bin" >> "$GITHUB_PATH"
+          "$FLUTTER_ROOT/bin/flutter" config --no-analytics
+          "$FLUTTER_ROOT/bin/flutter" --version
+
+      - name: Fetch and verify pinned upstream source
+        env:
+          # A short-lived read-only Actions token avoids shared-runner API limits.
+          # It is used only for public Git tree metadata and is never packaged.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/rustdesk/rustdesk/git/trees/95cca3f661f635b3cc85c04935fe8d96d8f432ef?recursive=1' \
+            --output .tools/mac-ci/rustdesk-tree.json
+          python3 scripts/fetch-rustdesk-source.py --workers 16 \
+            --tree .tools/mac-ci/rustdesk-tree.json --destination "$NEXODESK_SOURCE" \
+            --repository rustdesk/rustdesk --commit 95cca3f661f635b3cc85c04935fe8d96d8f432ef --tag 1.5.3
+          curl --fail --silent --show-error --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/rustdesk/hbb_common/git/trees/fae47e024dd83cef6aaecde0aa7d11731df11649?recursive=1' \
+            --output .tools/mac-ci/hbb-common-tree.json
+          python3 scripts/fetch-rustdesk-source.py --workers 16 \
+            --tree .tools/mac-ci/hbb-common-tree.json --destination "$NEXODESK_SOURCE/libs/hbb_common" \
+            --repository rustdesk/hbb_common --commit fae47e024dd83cef6aaecde0aa7d11731df11649 \
+            --tag fae47e024dd83cef6aaecde0aa7d11731df11649
+          python3 scripts/apply-desktop-overlay.py --source "$NEXODESK_SOURCE"
+
+      - name: Build, verify and package NexoDesk
+        run: |
+          set -euo pipefail
+          bash scripts/build-desktop-macos.sh \
+            --source "$NEXODESK_SOURCE" --flutter-root "$FLUTTER_ROOT" \
+            --vcpkg-root "$VCPKG_ROOT" --output-dir "$GITHUB_WORKSPACE/dist/macos" \
+            --jobs 2 --signing-identity '-' 2>&1 | tee .tools/mac-ci/logs/build.log
+
+      - name: Upload installation packages and corresponding source
+        id: packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NexoDesk-macos-arm64-${{ github.run_number }}-${{ github.run_attempt }}
+          # Upload archives, not the app directory: preserve executable bits,
+          # framework symlinks and the inside-out ad-hoc bundle signature.
+          path: |
+            dist/macos/*.zip
+            dist/macos/*.dmg
+            dist/macos/*.tar.gz
+            dist/macos/*.json
+            dist/macos/SHA256SUMS*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Record package information
+        env:
+          ARTIFACT_URL: ${{ steps.packages.outputs.artifact-url }}
+        run: |
+          {
+            echo '### NexoDesk Apple Silicon 测试包'
+            echo
+            echo "[下载安装包、校验文件与对应源码]($ARTIFACT_URL)"
+            echo
+            echo '- 仅支持 Apple Silicon，最低 macOS 12.3。'
+            echo '- 本地 ad-hoc 签名；未使用 Apple Developer ID 签名或公证。'
+            echo '- 架构、动态库、签名与包结构由构建脚本检查；双机远程控制和文件传输仍需实机测试。'
+            echo '- 产物保留 14 天；可见性随仓库访问权限，不自动创建 Release。'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NexoDesk-macos-arm64-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          path: .tools/mac-ci/logs/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

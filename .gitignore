@@ -1,0 +1,17 @@
+.tools/
+/desktop/rustdesk/
+dist/
+.run/
+data/
+agent-data/
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*.log
+.env
+deploy/.env
+*.token
+__pycache__/
+*.pyc

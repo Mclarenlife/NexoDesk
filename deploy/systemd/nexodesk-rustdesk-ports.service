@@ -1,0 +1,13 @@
+[Unit]
+Description=Block unused RustDesk WebSocket ports only
+After=network-pre.target firewalld.service
+Before=nexodesk-hbbs.service nexodesk-hbbr.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/opt/nexodesk/bin/restrict-rustdesk-ws.sh start
+ExecStop=/opt/nexodesk/bin/restrict-rustdesk-ws.sh stop
+
+[Install]
+WantedBy=multi-user.target

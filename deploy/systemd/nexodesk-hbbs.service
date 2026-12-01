@@ -1,0 +1,33 @@
+[Unit]
+Description=NexoDesk RustDesk ID server (hbbs)
+After=network-online.target nexodesk-rustdesk-ports.service
+Wants=network-online.target
+Requires=nexodesk-rustdesk-ports.service
+
+[Service]
+Type=simple
+User=nexodesk-rustdesk
+Group=nexodesk-rustdesk
+WorkingDirectory=/var/lib/nexodesk-rustdesk
+StateDirectory=nexodesk-rustdesk
+StateDirectoryMode=0700
+# Initial deployment can use the public IP. Change both clients and this value
+# if a dedicated rd.mclary.site DNS record is configured later.
+ExecStart=/opt/nexodesk/rustdesk/hbbs -r 47.106.192.155:21117 -k _
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nexodesk-rustdesk
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+RestrictSUIDSGID=true
+MemoryHigh=192M
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

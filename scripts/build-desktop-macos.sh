@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Build only on Apple Silicon. No prebuilt RustDesk client is downloaded.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SOURCE="$ROOT/.tools/rustdesk-macos/rustdesk-1.5.3"
+FLUTTER_ROOT="${FLUTTER_ROOT:-$ROOT/.tools/macos/flutter}"
+VCPKG_ROOT="${VCPKG_ROOT:-$ROOT/.tools/macos/vcpkg}"
+OUTPUT="$ROOT/dist/macos"
+JOBS=2
+VERSION=0.2.0-preview
+IDENTITY=-
+VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
+RUST_VERSION=1.98.1
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source) SOURCE="$2"; shift 2;;
+    --flutter-root) FLUTTER_ROOT="$2"; shift 2;;
+    --vcpkg-root) VCPKG_ROOT="$2"; shift 2;;
+    --output-dir) OUTPUT="$2"; shift 2;;
+    --jobs) JOBS="$2"; shift 2;;
+    --version) VERSION="$2"; shift 2;;
+    --signing-identity) IDENTITY="$2"; shift 2;;
+    --help) printf '%s\n' 'Usage: bash scripts/build-desktop-macos.sh [--source PATH] [--flutter-root PATH] [--vcpkg-root PATH] [--output-dir PATH] [--jobs N] [--version VERSION] [--signing-identity IDENTITY]'; exit 0;;
+    *) printf 'Unknown option: %s\n' "$1" >&2; exit 2;;
+  esac
+done
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Run this script on an Apple Silicon Mac, outside Rosetta.'
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail '--jobs must be positive'
+[[ "$VERSION" =~ ^[0-9A-Za-z.-]+$ ]] || fail 'Invalid version'
+for tool in xcrun xcodebuild codesign lipo otool install_name_tool hdiutil ditto git python3 cargo rustup go cmake pkg-config pod; do
+  command -v "$tool" >/dev/null || fail "Missing build tool: $tool"
+done
+[[ -x "$FLUTTER_ROOT/bin/flutter" ]] || fail 'Provide an isolated Flutter 3.44.9 SDK with --flutter-root'
+SOURCE="$(cd "$SOURCE" && pwd)"
+FLUTTER_ROOT="$(cd "$FLUTTER_ROOT" && pwd)"
+VCPKG_ROOT="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$VCPKG_ROOT")"
+OUTPUT="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$OUTPUT")"
+[[ "$SOURCE" != "$ROOT/.tools/rustdesk-src/rustdesk-1.5.3" ]] || fail 'The Windows source tree is not a Mac build directory'
+export PATH="$FLUTTER_ROOT/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET=12.3
+export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+xcodebuild -version
+[[ "$(rustc +"$RUST_VERSION" --version)" == "rustc $RUST_VERSION "* ]] || fail "Install Rust $RUST_VERSION with rustup"
+rustup target add --toolchain "$RUST_VERSION" aarch64-apple-darwin
+export RUSTUP_TOOLCHAIN="$RUST_VERSION"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/.tools/macos/target}"
+export PUB_CACHE="${PUB_CACHE:-$ROOT/.tools/macos/pub-cache}"
+export CARGO_TARGET_DIR="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$CARGO_TARGET_DIR")"
+export PUB_CACHE="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$PUB_CACHE")"
+export VCPKG_ROOT
+export VCPKG_INSTALLED_ROOT="$VCPKG_ROOT/installed"
+export CMAKE_BUILD_PARALLEL_LEVEL="$JOBS"
+export VCPKG_MAX_CONCURRENCY="$JOBS"
+export CARGO_BUILD_JOBS="$JOBS"
+# The hosted arm64 runner has 7 GB RAM. Thin LTO avoids the large full-LTO
+# link graph while retaining release optimization; keep upstream codegen-units=1.
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-thin}"
+mkdir -p "$ROOT/.tools/macos/bin" "$OUTPUT" "$CARGO_TARGET_DIR" "$PUB_CACHE"
+export PATH="$ROOT/.tools/macos/bin:$PATH"
+flutter --version --machine > "$ROOT/.tools/macos/flutter-version.json"
+python3 - "$ROOT/.tools/macos/flutter-version.json" <<'PY'
+import json, sys
+version = json.load(open(sys.argv[1]))['frameworkVersion']
+if version != '3.44.9':
+    raise SystemExit(f'Expected Flutter 3.44.9, found {version}')
+PY
+[[ "$(go env GOHOSTARCH)" == arm64 ]] || fail 'Use a native arm64 Go SDK'
+if [[ -z "${LIBCLANG_PATH:-}" ]]; then
+  command -v brew >/dev/null || fail 'Set LIBCLANG_PATH to the LLVM lib directory'
+  export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
+fi
+[[ -d "$LIBCLANG_PATH" ]] || fail 'LIBCLANG_PATH is missing'
+python3 "$ROOT/scripts/prepare-macos-build.py" --source "$SOURCE" --flutter-root "$FLUTTER_ROOT"
+xcrun swift "$ROOT/scripts/build-macos-icon.swift" "$SOURCE/flutter/macos/Runner/AppIcon.icns"
+flutter config --no-enable-swift-package-manager --no-analytics
+
+if [[ ! -e "$VCPKG_ROOT" ]]; then
+  git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+  git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_COMMIT"
+fi
+[[ "$(git -C "$VCPKG_ROOT" rev-parse HEAD)" == "$VCPKG_COMMIT" ]] || fail "Vcpkg must be pinned to $VCPKG_COMMIT"
+if [[ ! -x "$VCPKG_ROOT/vcpkg" ]]; then
+  bash "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+fi
+TRIPLETS="$ROOT/.tools/macos/triplets"
+mkdir -p "$TRIPLETS"
+cat > "$TRIPLETS/arm64-osx.cmake" <<'CMAKE'
+set(VCPKG_TARGET_ARCHITECTURE arm64)
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE static)
+set(VCPKG_CMAKE_SYSTEM_NAME Darwin)
+set(VCPKG_OSX_ARCHITECTURES arm64)
+set(VCPKG_OSX_DEPLOYMENT_TARGET 12.3)
+CMAKE
+"$VCPKG_ROOT/vcpkg" install --classic --triplet arm64-osx --host-triplet arm64-osx \
+  --overlay-triplets="$TRIPLETS" --overlay-ports="$SOURCE/res/vcpkg" \
+  aom libvpx libyuv opus libjpeg-turbo
+export PKG_CONFIG_PATH="$VCPKG_INSTALLED_ROOT/arm64-osx/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+# Generate a bridge for this exact Flutter/Dart dependency graph. Cached Windows
+# generated files are deliberately not treated as a Mac build artifact.
+TOOLS_ROOT="$ROOT/.tools/macos/bridge-tools"
+if [[ ! -x "$TOOLS_ROOT/bin/cargo-expand" ]]; then
+  cargo install --locked --root "$TOOLS_ROOT" cargo-expand --version 1.0.95
+fi
+if [[ ! -x "$TOOLS_ROOT/bin/flutter_rust_bridge_codegen" ]]; then
+  cargo install --locked --root "$TOOLS_ROOT" flutter_rust_bridge_codegen --version 1.80.1 --features uuid
+fi
+export PATH="$TOOLS_ROOT/bin:$PATH"
+[[ "$(cargo expand --version)" == 'cargo-expand 1.0.95' ]] || fail 'Unexpected cargo-expand version'
+[[ "$(flutter_rust_bridge_codegen --version)" == *'1.80.1'* ]] || fail 'Unexpected flutter_rust_bridge_codegen version'
+cd "$SOURCE/flutter"
+flutter pub get
+cd "$SOURCE"
+flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
+  --dart-output ./flutter/lib/generated_bridge.dart \
+  --c-output ./flutter/macos/Runner/bridge_generated.h \
+  --skip-add-mod-to-lib --no-build-runner --llvm-path "$(dirname "$LIBCLANG_PATH")"
+cd "$SOURCE/flutter"
+dart run build_runner build --delete-conflicting-outputs --build-filter lib/generated_bridge.freezed.dart
+dart analyze lib/generated_bridge.dart lib/generated_bridge.freezed.dart lib/nexodesk
+cd "$SOURCE"
+# Serialize the two final links, sharing compiled dependencies and the same
+# profile, so the core and service do not compete for the runner's memory.
+cargo build --locked --release --target aarch64-apple-darwin --lib --features flutter,screencapturekit --jobs "$JOBS"
+cargo build --locked --release --target aarch64-apple-darwin --bin service --features flutter,screencapturekit --jobs "$JOBS"
+NATIVE="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
+[[ -f "$NATIVE/liblibrustdesk.dylib" && -f "$NATIVE/service" ]] || fail 'Native build did not produce both required binaries'
+[[ "$(lipo -archs "$NATIVE/liblibrustdesk.dylib")" == arm64 ]] || fail 'Core is not arm64-only'
+# Xcode references this exact path. Give dyld a relocatable ID before linking.
+mkdir -p "$SOURCE/target/release"
+cp "$NATIVE/liblibrustdesk.dylib" "$SOURCE/target/release/liblibrustdesk.dylib"
+install_name_tool -id '@rpath/liblibrustdesk.dylib' "$SOURCE/target/release/liblibrustdesk.dylib"
+cp "$SOURCE/target/release/liblibrustdesk.dylib" "$SOURCE/target/release/librustdesk.dylib"
+cd "$ROOT"
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '-s -w' \
+  -o "$ROOT/.tools/macos/bin/nexodesk-helper" ./cmd/nexodesk-helper
+cd "$SOURCE/flutter"
+# Final signing is performed inside-out after embedding helper/service. Personal
+# ad-hoc builds deliberately have no hardened runtime/library validation flag.
+export FLUTTER_XCODE_ARCHS=arm64
+export FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES
+export FLUTTER_XCODE_CODE_SIGNING_ALLOWED=NO
+export FLUTTER_XCODE_CODE_SIGNING_REQUIRED=NO
+export FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=NO
+flutter build macos --release --no-pub
+cd "$ROOT"
+python3 "$ROOT/scripts/macos-bundle.py" \
+  --source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Products/Release/NexoDesk.app" \
+  --core "$SOURCE/target/release/liblibrustdesk.dylib" --service "$NATIVE/service" \
+  --helper "$ROOT/.tools/macos/bin/nexodesk-helper" --output-dir "$OUTPUT" \
+  --version "$VERSION" --signing-identity "$IDENTITY"
+python3 "$ROOT/scripts/package-macos-source.py" --source "$SOURCE" --output-dir "$OUTPUT" --version "$VERSION"
+printf 'Mac build complete: %s\n' "$OUTPUT"
