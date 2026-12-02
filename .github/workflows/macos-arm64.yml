@@ -113,11 +113,16 @@ jobs:
         run: |
           set -euo pipefail
           export HOMEBREW_NO_AUTO_UPDATE=1
-          for formula in cmake pkg-config gnu-sed llvm cocoapods; do
+          for formula in cmake pkg-config gnu-sed llvm; do
             if ! brew list --versions "$formula" >/dev/null 2>&1; then
               brew install "$formula"
             fi
           done
+          # Hosted images can provide CocoaPods as a Ruby gem instead of a
+          # Homebrew formula. Reinstalling it would collide with the existing pod.
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
           echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt --target aarch64-apple-darwin
