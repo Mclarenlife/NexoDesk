@@ -1,6 +1,24 @@
-# macOS 源码身份与待验证项目
+# macOS 源码构建记录与实机测试
 
-记录日期：2026-12-02。已补齐源码中的独立应用身份。本页记录源码配置和验证范围；具体安装包的编译、签名与启动检查结果以同包的 `macos-arm64-build.json` 为准。系统权限和双机功能仍需在自己的 Mac 上验收。
+记录日期：2026-12-02。已补齐源码中的独立应用身份。本页记录源码配置和验证范围；具体安装包的编译、签名与启动检查结果以同包的 `NexoDesk-0.2.0-preview-macos-arm64-build.json` 为准。系统权限和双机功能仍需在自己的 Mac 上验收。
+
+## 2026-12-02 交付记录
+
+已生成 NexoDesk `0.2.0-preview` Apple Silicon 完整应用，最低 macOS 13。源码提交为 `2ae573fad2c841c8b42f3348571fddc816bfdc6b`；[GitHub Actions 构建 #12](https://github.com/Mclarenlife/NexoDesk/actions/runs/46830065901)全部成功，[安装包与对应源码](https://github.com/Mclarenlife/NexoDesk/actions/runs/46830065901/artifacts/15580732610)保留 14 天。
+
+本次在原生 ARM64 Mac 上完成编译和验证。25 项打包测试、相关 Dart 分析、全部 23 个 Mach-O 组件的 ARM64 架构与动态库检查、`codesign --verify --deep --strict` 均通过。签名后的 `NexoDesk --version` 实际运行返回退出码 0、输出 `1.5.3`，标准错误为空；该输出是上游引擎版本，应用预览版版本为 0.2.0。
+
+下载后再次核对 GitHub 产物摘要、所有交付文件 SHA-256、应用身份、可执行权限、23 个签名后二进制的内容与 ARM64 头，以及对应源码包的 1,254 个文件摘要。文件保存在 `dist/macos/`：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `NexoDesk-0.2.0-preview-macos-arm64.dmg` | 36,774,168 | `4fe793da44b2ce670c47f1b6983d9f39bb1502aadf4625d0f741ed6949a1adc1` |
+| `NexoDesk-0.2.0-preview-macos-arm64.zip` | 32,511,715 | `24895352782a04a5bd68e8f98c1e537fa7073c239a2b596af0dbbdc33d81f438` |
+| `NexoDesk-0.2.0-preview-macos-arm64-source.zip` | 8,657,867 | `86c3aae7befdc64ef4e293697ccc0020c4ee95db899689c71ef88bf20a232631` |
+
+同目录的 `NexoDesk-0.2.0-preview-macos-arm64-build.json` 记录工具链、源码与二进制摘要、签名和启动自检结果，`SHA256SUMS.txt` 覆盖全部交付文件。应用采用 ad-hoc 签名，未做 Apple Developer ID 签名或公证。GUI 登录与自动绑定、系统权限、Windows↔Mac 远控和双向文件传输仍由使用者按测试说明完成实机验收；命令行启动自检不代表这些功能已通过双机测试。
+
+## 源码身份
 
 `scripts/apply-desktop-overlay.py` 对固定 RustDesk 1.5.3 源码应用以下修改：
 

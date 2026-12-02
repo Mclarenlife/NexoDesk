@@ -12,10 +12,12 @@
 | 管理后台与 API | 登录、设备凭证、指令签名、审计、模拟执行链路已验证 |
 | Windows 随包管理组件 | 自动绑定、复用已有身份、拒绝已撤销凭证已验证 |
 | 独立 NexoDesk Windows 客户端 | Windows x64 预览版已完成源码编译和原生窗口验收；双机远控尚待实测 |
-| 独立 NexoDesk Mac 客户端 | Apple Silicon 构建流程已接入 GitHub Actions；实际构建与实机验收结果见 Mac 文档 |
+| 独立 NexoDesk Mac 客户端 | Apple Silicon 预览版已完成原生源码编译、打包及命令行启动自检；双机远控和文件传输待实测 |
 | 远程开机 | 尚未接入路由器或 WoL 网关 |
 
 使用 `dist/NexoDesk-0.2.0-preview-windows-x64.zip`，完整解压后打开 `NexoDesk.exe`。同目录保留 DLL、data 和随包组件。对应源码为 `dist/NexoDesk-0.2.0-preview-source.zip`，附 SHA-256 清单和核心构建记录。`dist/` 中此前的 `v0.1.0` 分包属于旧方案。
+
+Mac 使用 `dist/macos/NexoDesk-0.2.0-preview-macos-arm64.dmg`，把应用拖入“应用程序”。仅支持 Apple Silicon、macOS 13 或更新版本；也提供 ZIP 和对应源码。[本次 GitHub 构建产物](https://github.com/Mclarenlife/NexoDesk/actions/runs/46830065901/artifacts/15580732610)保留 14 天，本地文件不受此期限影响。首次打开和权限设置见 [Mac 测试说明](docs/Mac测试说明.md)，验证记录见 [Mac 源码构建记录](docs/Mac源码构建状态.md)。
 
 ## 独立客户端的使用流程
 
