@@ -1,6 +1,6 @@
 # Apple Silicon 应用构建
 
-本脚本从 NexoDesk 的固定分支源码编译 Rust 引擎、Flutter 界面及 Go 辅助程序，不下载或套壳官方 RustDesk 客户端。只生成 `arm64`，最低 macOS 12.3。Windows 的源码目录、SDK、缓存与已有产物不参与 Mac 构建。
+本脚本从 NexoDesk 的固定分支源码编译 Rust 引擎、Flutter 界面及 Go 辅助程序，不下载或套壳官方 RustDesk 客户端。只生成 `arm64`，成品最低 macOS 13.0。Windows 的源码目录、SDK、缓存与已有产物不参与 Mac 构建。
 
 2026-12-02：脚本在 Windows 上已完成 Python 语法、Bash 语法、隔离源码补丁幂等和版本拒绝检查。真实编译、签名验证及应用功能以 macOS CI 和双机测试结果为准，脚本存在不代表已有可用安装包。
 
@@ -58,6 +58,8 @@ Mac 使用固定上游的 Flutter 3.44.9 arm64 路径，避开上游已记录的
 构建重新生成 FFI 桥接和 freezed 文件，随后运行相关 Dart 分析。Rust 功能明确选为 `flutter,screencapturekit`，不启用 `hwcodec`、`vram`。视频采用软件编码；固定上游的屏幕采集仍使用 Quartz `CGDisplayStream`。这里的 `screencapturekit` 功能映射到 `cpal/screencapturekit`，为 macOS 音频采集启用相应系统 API，沿用上游 arm64 的 macOS 12.3 基线，不代表切换屏幕采集实现或启用硬件视频编码。原生文件传输不依赖额外的 `unix-file-copy-paste` 功能。
 
 vcpkg 仅构建 `aom`、`libvpx`、`libyuv`、`opus`、`libjpeg-turbo`，以静态 arm64 库链接，避免引入 FFmpeg 和硬件编解码依赖。自有 AppKit 图标脚本从矢量几何生成完整尺寸的 `.icns`，不放大低分辨率 Windows 图片。
+
+Rust、Flutter 和 vcpkg 原生库继续按 macOS 12.3 编译，这些组件可以用于 macOS 13。使用 Go 1.27.4 构建的随包辅助程序在 Mach-O 的 `LC_BUILD_VERSION` 中声明最低 macOS 13.0，因此整套应用的最低版本必须为 13.0。打包脚本据此设置 `Info.plist` 的 `LSMinimumSystemVersion` 与构建报告的 `minimum_macos`，并拒绝任何要求高于 13.0 的组件；不为调整成品声明而重编已有的 12.3 依赖。
 
 ## 打包、签名与输出
 

@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE_VERSION = '1.5.3'
+MINIMUM_MACOS = (13, 0, 0)
+MINIMUM_MACOS_TEXT = '.'.join(map(str, MINIMUM_MACOS[:2] if MINIMUM_MACOS[2] == 0 else MINIMUM_MACOS))
 MACHO_MAGICS = {bytes.fromhex(s) for s in ('feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
 
 
@@ -79,8 +81,8 @@ def verify_links(app, main, binaries):
         if minimum is None:
             raise RuntimeError(f'Cannot determine minimum macOS version: {binary}')
         version = tuple((list(map(int, minimum.split('.'))) + [0, 0])[:3])
-        if version > (12, 3, 0):
-            raise RuntimeError(f'{binary} requires macOS {minimum}, newer than advertised 12.3')
+        if version > MINIMUM_MACOS:
+            raise RuntimeError(f'{binary} requires macOS {minimum}, newer than advertised {MINIMUM_MACOS_TEXT}')
         links = dependencies(binary)
         images[binary.resolve()] = (local_rpaths, links, is_executable(binary))
         records.append({'path': binary.relative_to(app).as_posix(), 'architecture': 'arm64',
@@ -250,7 +252,7 @@ def main():
         raise RuntimeError('Unexpected app bundle identity')
     info['CFBundleShortVersionString'] = args.version.split('-', 1)[0]
     info['CFBundleVersion'] = args.version.split('-', 1)[0]
-    info['LSMinimumSystemVersion'] = '12.3'
+    info['LSMinimumSystemVersion'] = MINIMUM_MACOS_TEXT
     with (app / 'Contents/Info.plist').open('wb') as stream:
         plistlib.dump(info, stream)
     executable = app / 'Contents/MacOS' / info['CFBundleExecutable']
@@ -280,7 +282,7 @@ def main():
     record = {'product': 'NexoDesk', 'version': args.version, 'architecture': 'arm64',
               'build_host': build_host,
               'expected_engine_version': ENGINE_VERSION,
-              'minimum_macos': '12.3', 'created_utc': datetime.now(timezone.utc).isoformat(),
+              'minimum_macos': MINIMUM_MACOS_TEXT, 'created_utc': datetime.now(timezone.utc).isoformat(),
               'features': ['flutter', 'screencapturekit'], 'hardware_codec': False,
               'release_profile': {'lto': os.environ.get('CARGO_PROFILE_RELEASE_LTO', 'true'),
                                   'codegen_units': os.environ.get('CARGO_PROFILE_RELEASE_CODEGEN_UNITS', '1'),

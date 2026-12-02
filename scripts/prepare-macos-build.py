@@ -66,7 +66,7 @@ def prepare(source, flutter_root=None):
         # checkout, never the shared SDK used for a Windows build.
         binding = replace(binding, old, new, 1, 'Flutter scheduler workaround')
         binding_path.write_text(binding, encoding='utf-8')
-    print('Prepared isolated Mac source: Flutter 3.44.9, minimum macOS 12.3')
+    print('Prepared isolated Mac source: Flutter 3.44.9, engine deployment target macOS 12.3')
 
 
 if __name__ == '__main__':

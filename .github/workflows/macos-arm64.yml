@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   build:
-    name: Apple Silicon / macOS 12.3+
+    name: Apple Silicon / macOS 13+
     # All three hosts are free standard images for public repositories.
     # Intel is an explicit manual cross-build fallback; output remains arm64.
     runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
@@ -247,7 +247,7 @@ jobs:
             echo
             echo "[下载安装包、校验文件与对应源码]($ARTIFACT_URL)"
             echo
-            echo '- 仅支持 Apple Silicon，最低 macOS 12.3。'
+            echo '- 仅支持 Apple Silicon，最低 macOS 13（Go 辅助程序的系统要求）。'
             echo '- 本地 ad-hoc 签名；未使用 Apple Developer ID 签名或公证。'
             echo '- 架构、动态库、签名与包结构由构建脚本检查；双机远程控制和文件传输仍需实机测试。'
             if [[ "$BUILD_HOST_ARCH" == x86_64 ]]; then

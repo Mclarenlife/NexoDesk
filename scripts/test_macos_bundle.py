@@ -29,15 +29,15 @@ class DependencyValidationTests(unittest.TestCase):
             return self.commands[Path(args[1]).resolve()]
         self.fail(f'Unexpected tool: {tool} {args}')
 
-    def image(self, relative, executable=False, rpaths=(), loads=(), identity=None):
+    def image(self, relative, executable=False, rpaths=(), loads=(), identity=None, minimum='12.3.0'):
         path = self.app / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(struct.pack('<IIII', 0xfeedfacf, 0x100000c, 0, 2 if executable else 6))
-        self.configure(path, rpaths, loads, identity)
+        self.configure(path, rpaths, loads, identity, minimum)
         return path
 
-    def configure(self, path, rpaths=(), loads=(), identity=None):
-        commands = ['cmd LC_BUILD_VERSION\ncmdsize 32\nplatform MACOS\nminos 12.3.0\nsdk 15.0']
+    def configure(self, path, rpaths=(), loads=(), identity=None, minimum='12.3.0'):
+        commands = [f'cmd LC_BUILD_VERSION\ncmdsize 32\nplatform MACOS\nminos {minimum}\nsdk 15.0']
         for value in rpaths:
             commands.append(f'cmd LC_RPATH\ncmdsize 64\npath {value} (offset 12)')
         for value in loads:
@@ -48,6 +48,19 @@ class DependencyValidationTests(unittest.TestCase):
 
     def verify(self):
         return bundle.verify_links(self.app, self.main, list(self.commands))
+
+    def test_macos_13_helper_is_accepted_with_older_targeted_core(self):
+        for minimum in ('13.0', '13.0.0'):
+            with self.subTest(minimum=minimum):
+                self.image('Contents/MacOS/nexodesk-helper', executable=True, minimum=minimum)
+                records = self.verify()
+                helper = next(item for item in records if item['path'] == 'Contents/MacOS/nexodesk-helper')
+                self.assertEqual(helper['minimum_macos'], minimum)
+
+    def test_component_requiring_13_1_is_rejected_in_a_13_0_package(self):
+        self.image('Contents/MacOS/nexodesk-helper', executable=True, minimum='13.1')
+        with self.assertRaisesRegex(RuntimeError, r'newer than advertised 13\.0'):
+            self.verify()
 
     def test_framework_directory_does_not_replace_missing_runpath(self):
         self.image('Contents/Frameworks/libcore.dylib')

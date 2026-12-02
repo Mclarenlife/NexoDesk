@@ -14,7 +14,7 @@
 shasum -a 256 --check SHA256SUMS.txt
 ```
 
-应用仅支持 Apple Silicon，最低 macOS 12.3，使用 ad-hoc 本地签名，尚未获得 Apple Developer ID 签名或公证。首次启动和屏幕录制、辅助功能授权需要在使用者自己的 Mac 上完成。CI 能检查架构、动态库依赖、签名和包结构，但无法代替 Windows↔Mac 的真实远控、双向文件传输和系统权限测试。
+应用仅支持 Apple Silicon，最低 macOS 13，使用 ad-hoc 本地签名，尚未获得 Apple Developer ID 签名或公证。首次启动和屏幕录制、辅助功能授权需要在使用者自己的 Mac 上完成。CI 能检查架构、动态库依赖、签名和包结构，但无法代替 Windows↔Mac 的真实远控、双向文件传输和系统权限测试。
 
 ## 构建边界与复现
 

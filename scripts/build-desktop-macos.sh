@@ -27,6 +27,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+stage() {
+  printf '\n[NexoDesk Mac build] %s\n' "$1"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    printf '::notice title=NexoDesk Mac build::%s\n' "$1"
+  fi
+}
 [[ "$(uname -s)" == Darwin ]] || fail 'Run this script on macOS with full Xcode.'
 HOST_ARCH="$(uname -m)"
 HOST_TRIPLET=arm64-osx
@@ -89,6 +95,7 @@ python3 "$ROOT/scripts/prepare-macos-build.py" --source "$SOURCE" --flutter-root
 xcrun swift "$ROOT/scripts/build-macos-icon.swift" "$SOURCE/flutter/macos/Runner/AppIcon.icns"
 flutter config --no-enable-swift-package-manager --no-analytics
 
+stage '1/9: Build arm64 native dependencies with vcpkg'
 if [[ ! -e "$VCPKG_ROOT" ]]; then
   git clone --filter=blob:none https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
   git -C "$VCPKG_ROOT" checkout --detach "$VCPKG_COMMIT"
@@ -115,6 +122,7 @@ export PKG_CONFIG_PATH="$VCPKG_INSTALLED_ROOT/arm64-osx/lib/pkgconfig${PKG_CONFI
 # Generate a bridge for this exact Flutter/Dart dependency graph. Cached Windows
 # generated files are deliberately not treated as a Mac build artifact.
 TOOLS_ROOT="$ROOT/.tools/macos/bridge-tools"
+stage '2/9: Install and verify Rust bridge generation tools'
 if [[ ! -x "$TOOLS_ROOT/bin/cargo-expand" ]]; then
   cargo install --locked --root "$TOOLS_ROOT" cargo-expand --version 1.0.95
 fi
@@ -124,6 +132,7 @@ fi
 export PATH="$TOOLS_ROOT/bin:$PATH"
 [[ "$(cargo expand --version)" == 'cargo-expand 1.0.95' ]] || fail 'Unexpected cargo-expand version'
 [[ "$(flutter_rust_bridge_codegen --version)" == *'1.80.1'* ]] || fail 'Unexpected flutter_rust_bridge_codegen version'
+stage '3/9: Resolve Dart dependencies, generate FFI, and analyze Dart'
 cd "$SOURCE/flutter"
 flutter pub get
 cd "$SOURCE"
@@ -137,7 +146,9 @@ dart analyze lib/generated_bridge.dart lib/generated_bridge.freezed.dart lib/nex
 cd "$SOURCE"
 # Serialize the two final links, sharing compiled dependencies and the same
 # profile, so the core and service do not compete for the runner's memory.
+stage '4/9: Compile and link the arm64 Rust remote-control core'
 cargo build --locked --release --target aarch64-apple-darwin --lib --features flutter,screencapturekit --jobs "$JOBS"
+stage '5/9: Compile and link the arm64 service'
 cargo build --locked --release --target aarch64-apple-darwin --bin service --features flutter,screencapturekit --jobs "$JOBS"
 NATIVE="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
 [[ -f "$NATIVE/liblibrustdesk.dylib" && -f "$NATIVE/service" ]] || fail 'Native build did not produce both required binaries'
@@ -148,6 +159,7 @@ cp "$NATIVE/liblibrustdesk.dylib" "$SOURCE/target/release/liblibrustdesk.dylib"
 install_name_tool -id '@rpath/liblibrustdesk.dylib' "$SOURCE/target/release/liblibrustdesk.dylib"
 cp "$SOURCE/target/release/liblibrustdesk.dylib" "$SOURCE/target/release/librustdesk.dylib"
 cd "$ROOT"
+stage '6/9: Build the arm64 NexoDesk helper'
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '-s -w' \
   -o "$ROOT/.tools/macos/bin/nexodesk-helper" ./cmd/nexodesk-helper
 cd "$SOURCE/flutter"
@@ -163,6 +175,7 @@ fi
 export FLUTTER_XCODE_CODE_SIGNING_ALLOWED=NO
 export FLUTTER_XCODE_CODE_SIGNING_REQUIRED=NO
 export FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=NO
+stage '7/9: Build the arm64 Flutter macOS interface'
 flutter build macos --release --no-pub
 cd "$ROOT"
 BUNDLE_ARGS=(--source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Products/Release/NexoDesk.app"
@@ -172,6 +185,8 @@ BUNDLE_ARGS=(--source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Product
 if [[ "$CROSS_ARM64" == 1 ]]; then
   BUNDLE_ARGS+=(--cross-arm64)
 fi
+stage '8/9: Verify, sign, and package the arm64 application'
 python3 "$ROOT/scripts/macos-bundle.py" "${BUNDLE_ARGS[@]}"
+stage '9/9: Package the exact corresponding source and checksums'
 python3 "$ROOT/scripts/package-macos-source.py" --source "$SOURCE" --output-dir "$OUTPUT" --version "$VERSION"
 printf 'Mac build complete: %s\n' "$OUTPUT"
