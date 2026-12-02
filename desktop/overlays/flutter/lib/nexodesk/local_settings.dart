@@ -236,7 +236,7 @@ class _NexoLocalSettingsState extends State<NexoLocalSettings> {
                         : '记住登录时使用 Windows 当前用户的系统加密保护凭据，管理密码不会保存。',
                     style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 8),
-                const Text('辅助程序异常退出会自动重试，连续失败后暂停；手动退出、退出登录或撤销绑定后不会自动重连。',
+                const Text('辅助程序异常退出会自动重试，连续失败后暂停；完全退出应用或撤销绑定会停止恢复。退出管理登录不会停止本机远控服务。',
                     style: TextStyle(fontSize: 12)),
                 if (_error.isNotEmpty)
                   Padding(
