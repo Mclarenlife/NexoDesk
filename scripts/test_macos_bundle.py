@@ -11,6 +11,68 @@ bundle = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bundle)
 
 
+class Arm64NormalizationTests(unittest.TestCase):
+    arm64_header = struct.pack('<IIII', 0xfeedfacf, 0x100000c, 0, 6)
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='nexodesk-thin-test-')
+        self.addCleanup(self.temporary.cleanup)
+        self.binary = Path(self.temporary.name) / 'App'
+
+    def normalize(self, architectures, output_header=None):
+        output = self.arm64_header if output_header is None else output_header
+
+        def lipo(tool, *args):
+            self.assertEqual(tool, 'lipo')
+            if args == ('-archs', self.binary):
+                return architectures
+            self.assertEqual(args[:4], (self.binary, '-thin', 'arm64', '-output'))
+            Path(args[4]).write_bytes(output)
+            return ''
+
+        with patch.object(bundle, 'run', side_effect=lipo) as tool:
+            bundle.normalize_arm64(self.binary)
+        return tool
+
+    def test_single_arm64_fat_container_is_actually_thinned(self):
+        for magic in bundle.FAT_MAGICS:
+            with self.subTest(magic=magic.hex()):
+                self.binary.write_bytes(magic + b'\0' * 28)
+                mode = self.binary.stat().st_mode
+                tool = self.normalize('arm64')
+                self.assertEqual(tool.call_count, 2)
+                self.assertEqual(self.binary.read_bytes(), self.arm64_header)
+                self.assertEqual(self.binary.stat().st_mode, mode)
+
+    def test_multiarchitecture_container_keeps_only_arm64(self):
+        self.binary.write_bytes(bytes.fromhex('cafebabe') + b'\0' * 28)
+        self.normalize('x86_64 arm64')
+        self.assertEqual(self.binary.read_bytes(), self.arm64_header)
+
+    def test_already_thin_arm64_is_not_rewritten(self):
+        self.binary.write_bytes(self.arm64_header)
+        tool = self.normalize('arm64')
+        self.assertEqual(tool.call_count, 1)
+        self.assertEqual(self.binary.read_bytes(), self.arm64_header)
+
+    def test_container_without_arm64_is_rejected(self):
+        self.binary.write_bytes(bytes.fromhex('cafebabe') + b'\0' * 28)
+        with self.assertRaisesRegex(RuntimeError, 'No arm64 slice'):
+            self.normalize('x86_64')
+
+    def test_thin_magic_with_wrong_cpu_is_rejected(self):
+        self.binary.write_bytes(struct.pack('<IIII', 0xfeedfacf, 0x1000007, 0, 6))
+        with self.assertRaisesRegex(RuntimeError, 'thinned arm64 Mach-O header'):
+            self.normalize('arm64')
+
+    def test_failed_thinning_cannot_leave_a_fat_output(self):
+        original = bytes.fromhex('cafebabe') + b'\0' * 28
+        self.binary.write_bytes(original)
+        with self.assertRaisesRegex(RuntimeError, 'thinned arm64 Mach-O header'):
+            self.normalize('arm64', output_header=original)
+        self.assertEqual(self.binary.read_bytes(), original)
+
+
 class DependencyValidationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='nexodesk-dyld-test-')

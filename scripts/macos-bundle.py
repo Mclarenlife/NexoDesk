@@ -17,6 +17,7 @@ ENGINE_VERSION = '1.5.3'
 MINIMUM_MACOS = (13, 0, 0)
 MINIMUM_MACOS_TEXT = '.'.join(map(str, MINIMUM_MACOS[:2] if MINIMUM_MACOS[2] == 0 else MINIMUM_MACOS))
 MACHO_MAGICS = {bytes.fromhex(s) for s in ('feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
+FAT_MAGICS = {bytes.fromhex(s) for s in ('cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
 
 
 def run(*args):
@@ -66,9 +67,27 @@ def dependencies(path):
 def is_executable(path):
     with path.open('rb') as stream:
         header = stream.read(16)
-    if len(header) != 16 or header[:4] != bytes.fromhex('cffaedfe'):
+    if (len(header) != 16 or header[:4] != bytes.fromhex('cffaedfe')
+            or int.from_bytes(header[4:8], 'little') != 0x0100000C):  # CPU_TYPE_ARM64
         raise RuntimeError(f'Expected a thinned arm64 Mach-O header: {path}')
     return int.from_bytes(header[12:16], 'little') == 2  # MH_EXECUTE
+
+
+def normalize_arm64(binary):
+    architectures = run('lipo', '-archs', binary).split()
+    if 'arm64' not in architectures:
+        raise RuntimeError(f'No arm64 slice: {binary}: {architectures}')
+    with binary.open('rb') as stream:
+        magic = stream.read(4)
+    # Flutter can wrap even a single arm64 slice in a FAT container. `lipo
+    # -archs` reports only arm64 in that case, but the file is not yet thin.
+    if magic in FAT_MAGICS or architectures != ['arm64']:
+        thin = binary.with_name(binary.name + '.arm64-tmp')
+        run('lipo', binary, '-thin', 'arm64', '-output', thin)
+        thin.chmod(binary.stat().st_mode)
+        is_executable(thin)  # Validate actual magic and CPU before replacing.
+        thin.replace(binary)
+    is_executable(binary)
 
 
 def verify_links(app, main, binaries):
@@ -266,14 +285,7 @@ def main():
         raise RuntimeError('No Mach-O binaries found')
     # Flutter's engine can be universal; ship only the requested native slice.
     for binary in binaries:
-        architectures = run('lipo', '-archs', binary).split()
-        if 'arm64' not in architectures:
-            raise RuntimeError(f'No arm64 slice: {binary}: {architectures}')
-        if architectures != ['arm64']:
-            thin = binary.with_name(binary.name + '.arm64-tmp')
-            run('lipo', binary, '-thin', 'arm64', '-output', thin)
-            thin.chmod(binary.stat().st_mode)
-            thin.replace(binary)
+        normalize_arm64(binary)
     records = verify_links(app, executable, binaries)
     essential = ['NEXODESK_UPSTREAM.json', 'Cargo.toml', 'Cargo.lock', 'src/nexodesk.rs', 'src/lib.rs',
                  'src/core_main.rs', 'src/flutter_ffi.rs', 'src/common.rs', 'src/bridge_generated.rs',
