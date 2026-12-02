@@ -1,6 +1,6 @@
 # NexoDesk 桌面辅助程序协议
 
-`nexodesk-helper` 随 NexoDesk 客户端分发。GUI 负责从本机 RustDesk 引擎取得 ID，通过子进程标准输入传递首次绑定信息；用户不需要复制注册令牌。管理员密码、会话 Cookie、设备令牌和签名公钥均不出现在标准输出中。
+`nexodesk-helper` 随 NexoDesk 客户端分发。GUI 负责从本机 RustDesk 引擎取得 ID，通过子进程标准输入传递首次绑定信息；用户不需要复制注册令牌。管理员密码、会话 Cookie 和设备绑定令牌不出现在标准输出中；`--trust-token read` 只向调用它的 GUI 私有管道返回可信登录令牌，不写诊断日志。
 
 ## 固定配置
 
@@ -36,7 +36,7 @@ GUI 使用 `Process.start`，向 stdin 写入一个 UTF-8 JSON 对象后关闭 s
 {"password":"管理员密码","name":"我的笔记本","rustdesk_id":"123456789"}
 ```
 
-首次绑定要求密码长度为 16–72 字节、名称最多 120 字节、引擎 ID 为 6–16 位数字；名称上限按 UTF-8 字节计算。GUI 应等待引擎 ID 就绪再提交。
+首次绑定要求密码长度为 12–72 字节、名称最多 120 字节、引擎 ID 为 6–16 位数字；名称上限按 UTF-8 字节计算。GUI 应等待引擎 ID 就绪再提交。初次创建服务端数据库的独立引导密码仍要求 16–72 字节；已有管理密码允许通过验证后的改密接口设置为 12–72 字节。
 
 首次绑定依次调用 `POST /api/v1/auth/login`、携带 Cookie 和 CSRF 的 `POST /api/v1/enrollment-tokens`，再在内存中使用一次性令牌调用 `POST /api/v1/devices/enroll`。凭证保存成功后才返回：
 
@@ -52,7 +52,11 @@ GUI 使用 `Process.start`，向 stdin 写入一个 UTF-8 JSON 对象后关闭 s
 
 启动前验证已绑定凭证，随后以 15 秒轮询周期运行 Agent。GUI 主进程退出后，辅助进程约 2 秒内取消运行；隐藏窗口或缩到托盘不退出 GUI，因此心跳继续。Windows 固定观察父进程句柄，避免 PID 被重用后误判；父进程无法确认时拒绝启动。
 
-当前桌面辅助程序始终以 **dry-run** 运行，没有 `--enable-power` 参数。关机/重启只返回 `simulated`，不会执行操作系统电源命令；`get_status` 返回状态。独立 Agent 的真实电源能力仍受本机显式授权及命令签名中的 `allow_power` 双重限制。
+桌面辅助程序默认 **dry-run**。0.3 从本机偏好读取显式的电源授权；真实调用必须同时满足本机开启和签名命令的 `allow_power`。WoL 同样默认关闭，并要求本机配置允许的 LAN 广播地址。配置损坏时拒绝开启能力，不回退为真实执行。
+
+`--preferences` 的 JSON 输入支持 `action:get|set`，可设置 `autostart`、`power_enabled`、`wol_enabled`、`wol_broadcasts`。`--trust-token` 支持 `action:read|write|delete`，写入通过 stdin 传 `token`；固定管理来源，Windows 使用当前用户 DPAPI，Mac 调用同目录签名的 `nexodesk-keychain`。登录自启动仅面向当前用户。
+
+意外退出按 2/4/8/16/30 秒有界恢复，稳定运行后重置预算；凭证撤销退出码 3 不重试。主动停止和 GUI dispose 会取消已排队恢复，异步启动完成后仍检查调用代次，避免重新拉起已停止的组件。
 
 正常运行没有成功 JSON；只有启动或运行失败时输出错误 JSON。GUI 应持续消费 stdout/stderr，避免管道阻塞，退出时等待子进程或由父进程监测收尾。Windows GUI 打包使用 `go build -ldflags="-H=windowsgui"` 避免弹出控制台。
 

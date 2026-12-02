@@ -263,9 +263,9 @@ def check_signed_startup(executable, cross_arm64):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('source', 'app', 'core', 'service', 'helper', 'output-dir'):
+    for name in ('source', 'app', 'core', 'service', 'helper', 'keychain', 'updater', 'output-dir'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--version', default='0.2.0-preview')
+    parser.add_argument('--version', default='0.3.0-preview')
     parser.add_argument('--signing-identity', default='-')
     parser.add_argument('--cross-arm64', action='store_true',
                         help='Explicit Intel macOS host fallback; output remains arm64 and its execution is not tested')
@@ -274,7 +274,7 @@ def main():
     if not re.fullmatch(r'[A-Za-z0-9.-]+', args.version):
         raise RuntimeError('Invalid version')
     source, built_app, output = args.source.resolve(), args.app.resolve(), args.output_dir.resolve()
-    for path in [args.core, args.service, args.helper, source / 'LICENCE',
+    for path in [args.core, args.service, args.helper, args.keychain, args.updater, source / 'LICENCE',
                  built_app / 'Contents/Info.plist', built_app / 'Contents/Frameworks/liblibrustdesk.dylib',
                  built_app / 'Contents/Frameworks/App.framework/Resources/flutter_assets/AssetManifest.bin']:
         if not path.is_file():
@@ -290,8 +290,10 @@ def main():
     app = stage / 'NexoDesk.app'
     run('ditto', built_app, app)
     shutil.copy2(args.helper, app / 'Contents/MacOS/nexodesk-helper')
+    shutil.copy2(args.keychain, app / 'Contents/MacOS/nexodesk-keychain')
+    shutil.copy2(args.updater, app / 'Contents/MacOS/nexodesk-updater')
     shutil.copy2(args.service, app / 'Contents/MacOS/service')
-    for name in ('nexodesk-helper', 'service'):
+    for name in ('nexodesk-helper', 'service', 'nexodesk-keychain', 'nexodesk-updater'):
         (app / 'Contents/MacOS' / name).chmod(0o755)
     with (app / 'Contents/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
@@ -322,8 +324,10 @@ def main():
     essential = ['NEXODESK_UPSTREAM.json', 'Cargo.toml', 'Cargo.lock', 'src/nexodesk.rs', 'src/lib.rs',
                  'src/core_main.rs', 'src/flutter_ffi.rs', 'src/common.rs', 'src/bridge_generated.rs',
                  'src/bridge_generated.io.rs', 'flutter/pubspec.yaml', 'flutter/pubspec.lock',
-                 'flutter/lib/generated_bridge.dart', 'flutter/lib/generated_bridge.freezed.dart']
-    record = {'product': 'NexoDesk', 'version': args.version, 'architecture': 'arm64',
+                 'flutter/lib/generated_bridge.dart', 'flutter/lib/generated_bridge.freezed.dart',
+                 'libs/base/src/fs.rs', 'libs/base/src/fs/nexo_rate_budget.rs',
+                 'src/ui_interface.rs', 'src/ui_cm_interface.rs']
+    record = {'product': 'NexoDesk', 'version': args.version, 'platform': 'macos-arm64', 'architecture': 'arm64',
               'build_host': build_host,
               'removed_build_host_rpaths': {
                   Path(path).relative_to(app).as_posix(): values
@@ -336,7 +340,7 @@ def main():
                                   'jobs': os.environ.get('CARGO_BUILD_JOBS')},
               'signing': 'ad-hoc' if args.signing_identity == '-' else 'certificate', 'notarized': False,
               'source_sha256': {name: digest(source / name) for name in essential},
-              'input_sha256': {name: digest(getattr(args, name)) for name in ('core', 'service', 'helper')},
+              'input_sha256': {name: digest(getattr(args, name)) for name in ('core', 'service', 'helper', 'keychain', 'updater')},
               'toolchain': {name: run(*command) for name, command in {
                   'rust': ['rustc', '--version'], 'go': ['go', 'version'],
                   'flutter': ['flutter', '--version'], 'xcode': ['xcodebuild', '-version']}.items()},

@@ -11,16 +11,17 @@ import (
 	"time"
 )
 
-const AgentVersion = "0.1.0"
+const AgentVersion = "0.3.0"
 
 type Command struct {
-	ID         string `json:"id"`
-	DeviceID   string `json:"device_id"`
-	Action     string `json:"action"`
-	AllowPower bool   `json:"allow_power"`
-	CreatedAt  int64  `json:"created_at"`
-	ExpiresAt  int64  `json:"expires_at"`
-	Signature  string `json:"signature"`
+	ID         string      `json:"id"`
+	DeviceID   string      `json:"device_id"`
+	Action     string      `json:"action"`
+	AllowPower bool        `json:"allow_power"`
+	CreatedAt  int64       `json:"created_at"`
+	ExpiresAt  int64       `json:"expires_at"`
+	Signature  string      `json:"signature"`
+	Wake       *WakeTarget `json:"wake,omitempty"`
 }
 
 type EnrollRequest struct {
@@ -45,6 +46,7 @@ type PollRequest struct {
 	RustDeskID   string `json:"rustdesk_id"`
 	AgentVersion string `json:"agent_version"`
 	PowerEnabled bool   `json:"power_enabled"`
+	WOLEnabled   bool   `json:"wol_enabled,omitempty"`
 }
 
 type PollResponse struct {
@@ -59,14 +61,18 @@ type ResultRequest struct {
 }
 
 func AllowedAction(action string) bool {
-	return action == "get_status" || action == "shutdown" || action == "restart"
+	return action == "get_status" || action == "shutdown" || action == "restart" || action == "wake"
 }
 
 // Canonical returns the exact signed bytes. Each field is validated to exclude
 // line separators, so separate commands cannot produce the same representation.
 func Canonical(c Command) []byte {
-	return []byte(c.ID + "\n" + c.DeviceID + "\n" + c.Action + "\n" +
-		strconv.FormatInt(c.CreatedAt, 10) + "\n" + strconv.FormatInt(c.ExpiresAt, 10) + "\n" + strconv.FormatBool(c.AllowPower))
+	value := c.ID + "\n" + c.DeviceID + "\n" + c.Action + "\n" +
+		strconv.FormatInt(c.CreatedAt, 10) + "\n" + strconv.FormatInt(c.ExpiresAt, 10) + "\n" + strconv.FormatBool(c.AllowPower)
+	if c.Action == "wake" && c.Wake != nil {
+		value += "\n" + c.Wake.TargetID + "\n" + c.Wake.MAC + "\n" + c.Wake.Broadcast
+	}
+	return []byte(value)
 }
 
 func validIdentifier(s string) bool {
@@ -87,6 +93,20 @@ func validate(c Command) error {
 	}
 	if c.CreatedAt <= 0 || c.ExpiresAt <= c.CreatedAt || c.ExpiresAt-c.CreatedAt > 60 {
 		return errors.New("command lifetime must be between 1 and 60 seconds")
+	}
+	if c.Action == "wake" {
+		if c.AllowPower || c.Wake == nil || !validIdentifier(c.Wake.TargetID) || c.Wake.TargetID == c.DeviceID {
+			return errors.New("invalid wake target or authorization")
+		}
+		mac, err := NormalizeWakeMAC(c.Wake.MAC)
+		if err != nil || mac != c.Wake.MAC {
+			return errors.New("invalid canonical wake MAC")
+		}
+		if err := ValidateWakeBroadcast(c.Wake.Broadcast); err != nil {
+			return err
+		}
+	} else if c.Wake != nil {
+		return errors.New("wake payload is not allowed for this action")
 	}
 	return nil
 }

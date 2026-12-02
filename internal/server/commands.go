@@ -16,13 +16,17 @@ type CommandRecord struct {
 	RequestID string `json:"request_id"`
 }
 
-const commandColumns = "id,device_id,action,created_at,expires_at,signature,allow_power,status,result,request_id"
+const commandColumns = "id,device_id,action,created_at,expires_at,signature,allow_power,status,result,request_id,wake_target,wake_mac,wake_broadcast"
 
 type scanner interface{ Scan(...any) error }
 
 func readCommand(row scanner) (CommandRecord, error) {
 	var c CommandRecord
-	err := row.Scan(&c.ID, &c.DeviceID, &c.Action, &c.CreatedAt, &c.ExpiresAt, &c.Signature, &c.AllowPower, &c.Status, &c.Result, &c.RequestID)
+	var wake protocol.WakeTarget
+	err := row.Scan(&c.ID, &c.DeviceID, &c.Action, &c.CreatedAt, &c.ExpiresAt, &c.Signature, &c.AllowPower, &c.Status, &c.Result, &c.RequestID, &wake.TargetID, &wake.MAC, &wake.Broadcast)
+	if c.Action == "wake" {
+		c.Wake = &wake
+	}
 	return c, err
 }
 func (s *Server) createCommand(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +39,7 @@ func (s *Server) createCommand(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if !protocol.AllowedAction(body.Action) || !requestPattern.MatchString(body.RequestID) {
+	if !protocol.AllowedAction(body.Action) || body.Action == "wake" || !requestPattern.MatchString(body.RequestID) {
 		problem(w, 400, "指令类型或请求ID无效")
 		return
 	}
@@ -127,7 +131,7 @@ func (s *Server) results(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Status {
-	case "simulated", "accepted", "succeeded", "failed", "unknown":
+	case "simulated", "accepted", "succeeded", "failed", "unknown", "sent":
 	default:
 		problem(w, 400, "结果状态无效")
 		return
@@ -149,6 +153,10 @@ func (s *Server) results(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Status == "succeeded" && c.Action != "get_status" {
 		problem(w, 400, "电源操作不能声明设备已完成关机或重启")
+		return
+	}
+	if body.Status == "sent" && c.Action != "wake" || c.Action == "wake" && body.Status != "sent" && body.Status != "failed" && body.Status != "unknown" {
+		problem(w, 400, "唤醒结果仅能表示数据包已发送、失败或未知")
 		return
 	}
 	if body.Status == "accepted" && (!c.AllowPower || c.Action == "get_status") {

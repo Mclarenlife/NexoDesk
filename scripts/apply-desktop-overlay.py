@@ -7,6 +7,8 @@ import argparse
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMIT='95cca3f661f635b3cc85c04935fe8d96d8f432ef'
@@ -90,6 +92,7 @@ def main():
     ]:
         replace_once(source,'flutter/windows/runner/Runner.rc',old,new)
     apply_macos_identity(source)
+    subprocess.run([sys.executable, str(ROOT/'scripts/apply-remote-experience.py'), str(source)], check=True)
     print('Applied NexoDesk source profile, private initialization and desktop UI')
 
 if __name__=='__main__':

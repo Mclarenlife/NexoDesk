@@ -14,17 +14,20 @@ import (
 )
 
 type Device struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Hostname     string `json:"hostname"`
-	OS           string `json:"os"`
-	RustDeskID   string `json:"rustdesk_id"`
-	AgentVersion string `json:"agent_version"`
-	LastSeenAt   int64  `json:"last_seen_at"`
-	CreatedAt    int64  `json:"created_at"`
-	Revoked      bool   `json:"revoked"`
-	PowerEnabled bool   `json:"power_enabled"`
-	Online       bool   `json:"online"`
+	ID           string       `json:"id"`
+	Name         string       `json:"name"`
+	Hostname     string       `json:"hostname"`
+	OS           string       `json:"os"`
+	RustDeskID   string       `json:"rustdesk_id"`
+	AgentVersion string       `json:"agent_version"`
+	LastSeenAt   int64        `json:"last_seen_at"`
+	CreatedAt    int64        `json:"created_at"`
+	Revoked      bool         `json:"revoked"`
+	PowerEnabled bool         `json:"power_enabled"`
+	Online       bool         `json:"online"`
+	Favorite     bool         `json:"favorite"`
+	WOLEnabled   bool         `json:"wol_enabled"`
+	WakeProfile  *WakeProfile `json:"wake_profile"`
 }
 
 var rustdeskPattern = regexp.MustCompile(`^[0-9]{6,16}$`)
@@ -101,7 +104,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	respond(w, 201, protocol.EnrollResponse{DeviceID: id, DeviceToken: token, ServerPublicKey: base64.StdEncoding.EncodeToString(s.key.Public().(ed25519.PublicKey))})
 }
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.db.Query("SELECT id,name,hostname,os,rustdesk_id,agent_version,last_seen_at,created_at,revoked,power_enabled FROM devices ORDER BY created_at DESC,id")
+	rows, err := s.db.Query("SELECT d.id,d.name,d.hostname,d.os,d.rustdesk_id,d.agent_version,d.last_seen_at,d.created_at,d.revoked,d.power_enabled,d.favorite,d.wol_enabled,COALESCE(w.gateway_id,''),COALESCE(w.mac,''),COALESCE(w.broadcast,'') FROM devices d LEFT JOIN wake_profiles w ON w.device_id=d.id ORDER BY d.favorite DESC,d.created_at DESC,d.id")
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -110,11 +113,15 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	out := []Device{}
 	for rows.Next() {
 		var d Device
-		if err = rows.Scan(&d.ID, &d.Name, &d.Hostname, &d.OS, &d.RustDeskID, &d.AgentVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked, &d.PowerEnabled); err != nil {
+		var profile WakeProfile
+		if err = rows.Scan(&d.ID, &d.Name, &d.Hostname, &d.OS, &d.RustDeskID, &d.AgentVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked, &d.PowerEnabled, &d.Favorite, &d.WOLEnabled, &profile.GatewayID, &profile.MAC, &profile.Broadcast); err != nil {
 			s.fail(w, err)
 			return
 		}
 		d.Online = !d.Revoked && d.LastSeenAt > time.Now().Unix()-90
+		if profile.GatewayID != "" {
+			d.WakeProfile = &profile
+		}
 		out = append(out, d)
 	}
 	if err = rows.Err(); err != nil {
@@ -141,8 +148,12 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "设备不存在")
 		return
 	}
-	_, err = tx.Exec("UPDATE commands SET status='cancelled',result='设备已解绑',updated_at=? WHERE device_id=? AND status='queued'", time.Now().Unix(), id)
+	_, err = tx.Exec("UPDATE commands SET status='cancelled',result='设备已解绑',updated_at=? WHERE (device_id=? OR wake_target=?) AND status='queued'", time.Now().Unix(), id, id)
 	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if _, err = tx.Exec("DELETE FROM wake_profiles WHERE device_id=? OR gateway_id=?", id, id); err != nil {
 		s.fail(w, err)
 		return
 	}
@@ -190,7 +201,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("UPDATE devices SET hostname=?,os=?,rustdesk_id=?,agent_version=?,power_enabled=?,last_seen_at=? WHERE id=? AND revoked=0", body.Hostname, body.OS, body.RustDeskID, body.AgentVersion, body.PowerEnabled, time.Now().Unix(), body.DeviceID)
+	res, err := tx.Exec("UPDATE devices SET hostname=?,os=?,rustdesk_id=?,agent_version=?,power_enabled=?,wol_enabled=?,last_seen_at=? WHERE id=? AND revoked=0", body.Hostname, body.OS, body.RustDeskID, body.AgentVersion, body.PowerEnabled, body.WOLEnabled, time.Now().Unix(), body.DeviceID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -200,20 +211,20 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		problem(w, 401, "设备已撤销")
 		return
 	}
-	rows, err := tx.Query("SELECT id,device_id,action,created_at,expires_at,signature,allow_power FROM commands WHERE device_id=? AND status='queued' AND expires_at>? ORDER BY created_at,id LIMIT 1", body.DeviceID, time.Now().Unix())
+	rows, err := tx.Query("SELECT "+commandColumns+" FROM commands WHERE device_id=? AND status='queued' AND expires_at>? AND (action!='wake' OR ?=1) ORDER BY created_at,id LIMIT 1", body.DeviceID, time.Now().Unix(), body.WOLEnabled)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	commands := []protocol.Command{}
 	for rows.Next() {
-		var c protocol.Command
-		if err = rows.Scan(&c.ID, &c.DeviceID, &c.Action, &c.CreatedAt, &c.ExpiresAt, &c.Signature, &c.AllowPower); err != nil {
+		c, readErr := readCommand(rows)
+		if readErr != nil {
 			rows.Close()
-			s.fail(w, err)
+			s.fail(w, readErr)
 			return
 		}
-		commands = append(commands, c)
+		commands = append(commands, c.Command)
 	}
 	err = rows.Err()
 	rows.Close()

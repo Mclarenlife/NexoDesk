@@ -26,8 +26,10 @@ type Config struct {
 	Logger                           *log.Logger
 }
 type session struct {
-	CSRF    string
-	Expires time.Time
+	CSRF      string
+	Expires   time.Time
+	Epoch     uint64
+	TrustedID string
 }
 
 type rateBucket struct {
@@ -45,6 +47,8 @@ type Server struct {
 	cfg           Config
 	logger        *log.Logger
 	mu            sync.Mutex
+	authMu        sync.RWMutex
+	authEpoch     uint64
 	sessions      map[string]session
 	rateSources   map[string]*rateBucket
 	rateCleanupAt time.Time
@@ -72,6 +76,17 @@ func New(cfg Config) (*Server, error) {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("POST /api/v1/auth/login", s.login)
+	m.HandleFunc("POST /api/v1/auth/password", s.admin(s.changePassword))
+	m.HandleFunc("POST /api/v1/auth/trusted-devices", s.admin(s.createTrustedDevice))
+	m.HandleFunc("GET /api/v1/auth/trusted-devices", s.admin(s.listTrustedDevices))
+	m.HandleFunc("DELETE /api/v1/auth/trusted-devices/{id}", s.admin(s.revokeTrustedDevice))
+	m.HandleFunc("POST /api/v1/auth/trusted-devices/revoke-token", s.admin(s.revokeTrustedToken))
+	m.HandleFunc("POST /api/v1/auth/trusted-login", s.trustedLogin)
+	m.HandleFunc("POST /api/v1/auth/revoke-sessions", s.admin(s.revokeSessions))
+	m.HandleFunc("PATCH /api/v1/devices/{id}", s.admin(s.updateDevice))
+	m.HandleFunc("PUT /api/v1/devices/{id}/wake-profile", s.admin(s.setWakeProfile))
+	m.HandleFunc("DELETE /api/v1/devices/{id}/wake-profile", s.admin(s.deleteWakeProfile))
+	m.HandleFunc("POST /api/v1/devices/{id}/wake", s.admin(s.createWake))
 	m.HandleFunc("GET /api/v1/auth/session", s.admin(s.currentSession))
 	m.HandleFunc("POST /api/v1/auth/logout", s.admin(s.logout))
 	m.HandleFunc("GET /api/v1/devices", s.admin(s.listDevices))
@@ -214,24 +229,27 @@ func (s *Server) limitEnroll(r *http.Request) bool {
 	return s.allowSource(s.sourceIP(r), true, time.Now())
 }
 
-func (s *Server) comparePassword(password string) (matches, busy bool) {
+// Password verification deliberately releases authMu during bcrypt. The epoch
+// is rechecked while issuing a session, so an old in-flight login cannot survive
+// a password change or an explicit global revocation.
+func (s *Server) verifyPassword(password string) (matches, busy bool, epoch uint64) {
+	s.authMu.RLock()
+	hash, epoch := append([]byte(nil), s.passwordHash...), s.authEpoch
+	s.authMu.RUnlock()
 	select {
 	case s.bcryptSlots <- struct{}{}:
 		defer func() { <-s.bcryptSlots }()
-		return bcrypt.CompareHashAndPassword(s.passwordHash, []byte(password)) == nil, false
+		return bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil, false, epoch
 	default:
-		return false, true
+		return false, true, epoch
 	}
 }
-
+func (s *Server) comparePassword(password string) (bool, bool) {
+	matched, busy, _ := s.verifyPassword(password)
+	return matched, busy
+}
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != s.cfg.Origin {
-		problem(w, 403, "来源不匹配")
-		return
-	}
-	if !s.limitLogin(r) {
-		w.Header().Set("Retry-After", "60")
-		problem(w, 429, "尝试过多，请稍后重试")
+	if !s.allowAuthAttempt(w, r) {
 		return
 	}
 	var body struct {
@@ -240,42 +258,33 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	matches, busy := false, false
+	matched, busy, epoch := false, false, uint64(0)
 	if len(body.Password) <= 72 {
-		matches, busy = s.comparePassword(body.Password)
+		matched, busy, epoch = s.verifyPassword(body.Password)
 	}
 	if busy {
 		w.Header().Set("Retry-After", "1")
 		problem(w, 503, "登录验证繁忙，请稍后重试")
 		return
 	}
-	if !matches {
+	if !matched {
 		s.audit("login_failed", "", "密码认证失败")
 		problem(w, 401, "密码错误")
 		return
 	}
-	token := randomToken()
-	entry := session{CSRF: randomToken(), Expires: time.Now().Add(8 * time.Hour)}
-	s.mu.Lock()
-	for k, v := range s.sessions {
-		if time.Now().After(v.Expires) {
-			delete(s.sessions, k)
-		}
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
+	if epoch != s.authEpoch {
+		problem(w, 401, "凭证已更改，请重新登录")
+		return
 	}
-	// A bounded session store also allows signing in from several personal devices.
-	if len(s.sessions) >= 16 {
-		for k := range s.sessions {
-			delete(s.sessions, k)
-			break
-		}
-	}
-	s.sessions[hashToken(token)] = entry
-	s.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: token, Path: "/", HttpOnly: true, Secure: !s.cfg.Dev, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
+	s.issueSession(w, epoch, "")
 	s.audit("login", "", "管理员登录")
-	respond(w, 200, map[string]string{"csrf_token": entry.CSRF})
 }
+
 func (s *Server) getSession(r *http.Request) (session, bool) {
+	s.authMu.RLock()
+	defer s.authMu.RUnlock()
 	c, e := r.Cookie(s.cookieName())
 	if e != nil {
 		return session{}, false
@@ -283,7 +292,7 @@ func (s *Server) getSession(r *http.Request) (session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.sessions[hashToken(c.Value)]
-	if !ok || time.Now().After(entry.Expires) {
+	if !ok || entry.Epoch != s.authEpoch || time.Now().After(entry.Expires) {
 		delete(s.sessions, hashToken(c.Value))
 		return session{}, false
 	}

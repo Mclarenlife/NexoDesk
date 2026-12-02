@@ -55,7 +55,7 @@ try {
     & $flutter --no-version-check analyze --no-pub --no-fatal-infos lib/nexodesk lib/desktop/pages/desktop_tab_page.dart
     if ($LASTEXITCODE -ne 0) { throw 'Resolve the desktop analysis findings before building.' }
     if (!$AnalyzeOnly) {
-        & $flutter --no-version-check build windows --release --no-pub --build-name=0.2.0 --build-number=2
+        & $flutter --no-version-check build windows --release --no-pub --build-name=0.3.0 --build-number=3
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows UI build failed.' }
     }
 }

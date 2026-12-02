@@ -108,7 +108,7 @@ func Run(ctx context.Context, config Config, request Request) (Result, error) {
 	if info.Enrolled {
 		return reuse(ctx, config)
 	}
-	if len(request.Password) < 16 || len(request.Password) > 72 || len(request.Name) > 120 || !EngineIDReady(request.RustDeskID) {
+	if len(request.Password) < 12 || len(request.Password) > 72 || len(request.Name) > 120 || !EngineIDReady(request.RustDeskID) {
 		return Result{}, &Error{"invalid_request", "请输入管理员密码，并等待本机远程控制 ID 就绪。"}
 	}
 	agentConfig := config.AgentConfig()

@@ -77,6 +77,9 @@ func openStore(dir, initialPassword string) (*sql.DB, ed25519.PrivateKey, []byte
 			return nil, nil, nil, err
 		}
 	}
+	if err := migrateStore(db); err != nil {
+		return nil, nil, nil, err
+	}
 	var passwordHash string
 	err = db.QueryRow("SELECT value FROM settings WHERE key='password_hash'").Scan(&passwordHash)
 	if errors.Is(err, sql.ErrNoRows) {

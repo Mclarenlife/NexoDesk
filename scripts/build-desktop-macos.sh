@@ -7,7 +7,7 @@ FLUTTER_ROOT="${FLUTTER_ROOT:-$ROOT/.tools/macos/flutter}"
 VCPKG_ROOT="${VCPKG_ROOT:-$ROOT/.tools/macos/vcpkg}"
 OUTPUT="$ROOT/dist/macos"
 JOBS=2
-VERSION=0.2.0-preview
+VERSION=0.3.0-preview
 IDENTITY=-
 CROSS_ARM64=0
 VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
@@ -150,6 +150,12 @@ stage '4/9: Compile and link the arm64 Rust remote-control core'
 cargo build --locked --release --target aarch64-apple-darwin --lib --features flutter,screencapturekit --jobs "$JOBS"
 stage '5/9: Compile and link the arm64 service'
 cargo build --locked --release --target aarch64-apple-darwin --bin service --features flutter,screencapturekit --jobs "$JOBS"
+stage '5b/9: Test file-transfer completion and fair limits'
+if [[ "$CROSS_ARM64" == 1 ]]; then
+  cargo test --locked --release --target aarch64-apple-darwin -p base --lib --no-run --jobs "$JOBS"
+else
+  cargo test --locked --release --target aarch64-apple-darwin -p base --lib --jobs "$JOBS" nexo_
+fi
 NATIVE="$CARGO_TARGET_DIR/aarch64-apple-darwin/release"
 [[ -f "$NATIVE/liblibrustdesk.dylib" && -f "$NATIVE/service" ]] || fail 'Native build did not produce both required binaries'
 [[ "$(lipo -archs "$NATIVE/liblibrustdesk.dylib")" == arm64 ]] || fail 'Core is not arm64-only'
@@ -162,6 +168,10 @@ cd "$ROOT"
 stage '6/9: Build the arm64 NexoDesk helper'
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '-s -w' \
   -o "$ROOT/.tools/macos/bin/nexodesk-helper" ./cmd/nexodesk-helper
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags '-s -w' \
+  -o "$ROOT/.tools/macos/bin/nexodesk-updater" ./cmd/nexodesk-updater
+xcrun swiftc -O -target arm64-apple-macos13.0 "$ROOT/internal/desktopsettings/native-keychain.swift" \
+  -o "$ROOT/.tools/macos/bin/nexodesk-keychain"
 cd "$SOURCE/flutter"
 # Final signing is performed inside-out after embedding helper/service. Personal
 # ad-hoc builds deliberately have no hardened runtime/library validation flag.
@@ -180,7 +190,8 @@ flutter build macos --release --no-pub
 cd "$ROOT"
 BUNDLE_ARGS=(--source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Products/Release/NexoDesk.app"
   --core "$SOURCE/target/release/liblibrustdesk.dylib" --service "$NATIVE/service"
-  --helper "$ROOT/.tools/macos/bin/nexodesk-helper" --output-dir "$OUTPUT"
+  --helper "$ROOT/.tools/macos/bin/nexodesk-helper" --updater "$ROOT/.tools/macos/bin/nexodesk-updater"
+  --keychain "$ROOT/.tools/macos/bin/nexodesk-keychain" --output-dir "$OUTPUT"
   --version "$VERSION" --signing-identity "$IDENTITY")
 if [[ "$CROSS_ARM64" == 1 ]]; then
   BUNDLE_ARGS+=(--cross-arm64)

@@ -11,6 +11,11 @@ import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'engine.dart';
 import 'helper.dart';
+import 'account_settings.dart';
+import 'local_settings.dart';
+import 'remote_preferences.dart';
+import 'device_settings.dart';
+import 'updates.dart';
 
 const _blue = Color(0xFF315BEA);
 const _ink = Color(0xFF1B2B45);
@@ -37,6 +42,9 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
   List<Map<String, dynamic>> _commands = [];
   bool _authenticated = false;
   bool _signingIn = false;
+  bool _restoring = true;
+  bool _recoveringSession = false;
+  bool _trustThisDevice = false;
   bool _signingOut = false;
   bool _refreshing = false;
   bool _localRefreshing = false;
@@ -57,6 +65,9 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
   @override
   void initState() {
     super.initState();
+    _api.onSessionExpired = () {
+      unawaited(_handleSessionExpired());
+    };
     _search.addListener(_searchChanged);
     _helper.onUnexpectedExit = (message) {
       if (mounted) {
@@ -65,6 +76,13 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
           _localError = message;
         });
       }
+    };
+    _helper.onRecovered = () {
+      if (mounted)
+        setState(() {
+          _agentRunning = true;
+          _localError = '';
+        });
     };
     _initialization = _initialize();
     _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) => _refresh());
@@ -86,6 +104,49 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
       }
     } catch (error) {
       if (mounted) setState(() => _localError = _safeError(error));
+    }
+    await _restoreTrustedLogin();
+  }
+
+  Future<void> _restoreTrustedLogin() async {
+    final generation = _sessionGeneration;
+    try {
+      // A trusted login never enrolls a fresh machine using a copied token.
+      if (_deviceId.isEmpty || _disposed) return;
+      final token = await _helper.readTrustedToken();
+      if (token == null || _disposed || generation != _sessionGeneration)
+        return;
+      await _api.trustedLogin(token);
+      if (!mounted || generation != _sessionGeneration) return;
+      setState(() => _authenticated = true);
+      await _refresh();
+    } catch (error) {
+      if (error is NexoApiException && error.statusCode == 401) {
+        try {
+          await _helper.deleteTrustedToken();
+        } catch (_) {}
+      }
+      if (mounted && generation == _sessionGeneration) {
+        setState(() => _error = '未能恢复可信登录，请输入管理密码。');
+      }
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<void> _handleSessionExpired() async {
+    if (!mounted || _disposed || _signingOut) return;
+    // Explicit logout never restores a session. An expired eight-hour cookie
+    // gets one attempt with the thirty-day token; a second 401 cannot loop.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _endSession('登录已过期或已撤销，请重新输入管理密码。');
+    if (_recoveringSession || _signingIn || _deviceId.isEmpty) return;
+    _recoveringSession = true;
+    setState(() => _restoring = true);
+    try {
+      await _restoreTrustedLogin();
+    } finally {
+      _recoveringSession = false;
     }
   }
 
@@ -139,7 +200,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
   }
 
   Future<void> _login() async {
-    if (_signingIn || _password.text.isEmpty) return;
+    if (_signingIn || _restoring || _password.text.isEmpty) return;
     final enteredName = _deviceName.text.trim();
     final requestedName =
         enteredName.isEmpty ? Platform.localHostname : enteredName;
@@ -173,6 +234,34 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
       } finally {
         _binding = false;
       }
+      if (!_disposed) {
+        String? issuedId;
+        try {
+          // This is now a password session, so revoking the previous trusted
+          // token cannot invalidate it. Unchecking trust also forgets old tokens.
+          final previous = await _helper.readTrustedToken();
+          if (previous != null) await _api.revokeTrustedToken(previous);
+          await _helper.deleteTrustedToken();
+          if (_trustThisDevice && _deviceId.isNotEmpty) {
+            final credential = await _api.trustDevice(password, requestedName);
+            issuedId = credential['id'] as String;
+            await _helper.saveTrustedToken(credential['token'] as String);
+          }
+        } catch (_) {
+          if (issuedId != null) {
+            try {
+              await _api.revokeTrustedDevice(issuedId);
+            } catch (_) {}
+          }
+          if (mounted)
+            setState(() => _localError = _trustThisDevice
+                ? '已登录，但可信登录设置未完成。请在设置中核对本机凭证。'
+                : '已登录，但旧的可信登录凭证未能完全清除。请在安全设置中撤销本机可信设备。');
+        }
+      }
+      if (!_api.authenticated) {
+        throw const NexoApiException('登录会话已失效，请重新输入管理密码。', 401);
+      }
       if (mounted) {
         setState(() {
           _authenticated = true;
@@ -181,7 +270,12 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
       }
       await _refresh();
     } catch (error) {
-      if (mounted) setState(() => _error = _safeError(error));
+      if (mounted) {
+        setState(() {
+          _authenticated = false;
+          _error = _safeError(error);
+        });
+      }
       if (loggedIn) _api.clearSession();
     } finally {
       password = '';
@@ -242,17 +336,28 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
     if (_signingOut) return;
     final generation = _sessionGeneration;
     setState(() => _signingOut = true);
+    var message = '';
+    try {
+      final token = await _helper.readTrustedToken();
+      if (token != null) await _api.revokeTrustedToken(token);
+    } catch (_) {
+      message = '已退出本机登录。未确认服务器已撤销本机可信凭证，请稍后在安全设置中检查。';
+    }
     try {
       await _api.logout();
-      if (mounted && generation == _sessionGeneration) _endSession('');
+    } on NexoApiException catch (error) {
+      // Credential revocation intentionally invalidates its own session.
+      if (error.statusCode != 401) message = '已退出本机登录，服务端会话撤销未确认。';
     } catch (_) {
-      // Local logout still clears the memory-only cookie and password.
-      if (mounted && generation == _sessionGeneration) {
-        _endSession('已退出本机登录。服务端会话将在到期后失效。');
-      }
-    } finally {
-      if (mounted) setState(() => _signingOut = false);
+      message = '已退出本机登录，服务端会话撤销未确认。';
     }
+    try {
+      await _helper.deleteTrustedToken();
+    } catch (_) {
+      message = '本机凭证未能清除。请在安全设置中撤销这台设备的可信登录。';
+    }
+    if (mounted && generation == _sessionGeneration) _endSession(message);
+    if (mounted) setState(() => _signingOut = false);
   }
 
   void _endSession(String message) {
@@ -260,12 +365,38 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
     _sessionGeneration++;
     setState(() {
       _authenticated = false;
+      _page = 0;
       _devices = [];
       _commands = [];
       _error = message;
       _password.clear();
       _showAccessPassword = false;
+      _trustThisDevice = false;
     });
+  }
+
+  Future<void> _localSettingsChanged() async {
+    await _reconnectLocal();
+    if (_disposed || !_authenticated || _deviceId.isEmpty) return;
+    final generation = _sessionGeneration;
+    try {
+      final settings = await _helper.preferences();
+      // A restarted helper first needs to report its capabilities. Synchronize
+      // promptly instead of presenting the old power/WoL state for 15 seconds.
+      for (var attempt = 0; attempt < 8; attempt++) {
+        if (_disposed || generation != _sessionGeneration) return;
+        await _refresh();
+        final local = _devices.where((device) => device.id == _deviceId);
+        if (local.isNotEmpty &&
+            local.first.powerEnabled == (settings['power_enabled'] == true) &&
+            local.first.wolEnabled == (settings['wol_enabled'] == true)) return;
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+    } catch (error) {
+      if (mounted && generation == _sessionGeneration) {
+        setState(() => _localError = _safeError(error));
+      }
+    }
   }
 
   String _safeError(Object error) {
@@ -278,6 +409,67 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(text), behavior: SnackBarBehavior.floating));
+  }
+
+  Widget _settingsView() =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const Text('设置与安全',
+            style: TextStyle(fontSize: 29, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 24),
+        NexoLocalSettings(helper: _helper, onChanged: _localSettingsChanged),
+        const SizedBox(height: 18),
+        const NexoRemotePreferencesCard(),
+        const SizedBox(height: 18),
+        const NexoUpdatesCard(),
+        const SizedBox(height: 18),
+        NexoAccountSettings(
+            api: _api,
+            helper: _helper,
+            onSignedOut: () {
+              if (mounted) _endSession('安全设置已生效，请重新登录。');
+            }),
+      ]);
+
+  Future<void> _deviceAction(NexoDevice device, String action) async {
+    try {
+      switch (action) {
+        case 'favorite':
+          await _api.updateDevice(device.id, favorite: !device.favorite);
+          break;
+        case 'rename':
+          await showNexoRenameDevice(context, _api, device);
+          break;
+        case 'wake_profile':
+          await showNexoWakeSettings(context, _api, device, _devices);
+          break;
+        case 'wake':
+          final approved = await showDialog<bool>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                    title: Text('尝试唤醒 ${device.displayName}？'),
+                    content: const Text(
+                        '会通过所选局域网网关发送唤醒包。需要目标电脑的 BIOS、网卡和供电支持；发送成功后，请等待设备重新上线。'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(dialog, false),
+                          child: const Text('取消')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(dialog, true),
+                          child: const Text('发送唤醒包'))
+                    ],
+                  ));
+          if (approved != true) return;
+          await _api.wakeDevice(device.id, NexoApi.requestId());
+          _notice('唤醒请求已提交，请在操作记录中查看网关回执。');
+          break;
+        default:
+          await _sendCommand(context, device, action);
+          return;
+      }
+      await _refresh();
+    } catch (error) {
+      _notice(_safeError(error));
+    }
   }
 
   Future<void> _connect(NexoDevice device, {bool fileTransfer = false}) async {
@@ -669,25 +861,41 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                                 const SizedBox(height: 15),
                                 TextField(
                                     controller: _password,
-                                    enabled: !_signingIn,
+                                    enabled: !_signingIn && !_restoring,
                                     obscureText: true,
                                     enableSuggestions: false,
                                     autocorrect: false,
                                     onSubmitted: (_) => _login(),
                                     decoration: const InputDecoration(
                                         labelText: '管理密码')),
+                                CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    controlAffinity:
+                                        ListTileControlAffinity.leading,
+                                    title: const Text('信任这台设备 30 天',
+                                        style: TextStyle(fontSize: 12)),
+                                    value: _trustThisDevice,
+                                    onChanged: _signingIn || _restoring
+                                        ? null
+                                        : (value) => setState(() =>
+                                            _trustThisDevice = value ?? false)),
                                 if (_error.isNotEmpty)
                                   Padding(
                                       padding: const EdgeInsets.only(top: 15),
                                       child: _message(_error, error: true)),
                                 const SizedBox(height: 23),
                                 FilledButton(
-                                    onPressed: _signingIn ? null : _login,
-                                    child: Text(
-                                        _signingIn ? '正在登录并绑定本机…' : '进入我的工作台')),
+                                    onPressed: _signingIn || _restoring
+                                        ? null
+                                        : _login,
+                                    child: Text(_restoring
+                                        ? '正在恢复本机状态…'
+                                        : _signingIn
+                                            ? '正在登录并绑定本机…'
+                                            : '进入我的工作台')),
                                 const SizedBox(height: 18),
                                 const Text(
-                                    '密码仅在本次登录时使用，不保存在本机。\n首次绑定与后续心跳均由应用自动处理。',
+                                    '管理密码不保存在本机。可信登录凭证由系统加密保存，可随时在安全设置中撤销。',
                                     style: TextStyle(
                                         color: _muted,
                                         height: 1.8,
@@ -725,6 +933,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                 const SizedBox(height: 40),
                 _navItem(0, Icons.devices_outlined, '我的设备', narrow),
                 _navItem(1, Icons.history_outlined, '操作记录', narrow),
+                _navItem(2, Icons.settings_outlined, '设置与安全', narrow),
                 const Spacer(),
                 if (!narrow)
                   const Padding(
@@ -757,7 +966,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                     color: Colors.white,
                     border: Border(bottom: BorderSide(color: _line))),
                 child: Row(children: [
-                  Text(_page == 0 ? '工作空间  /  我的设备' : '工作空间  /  操作记录',
+                  Text('工作空间  /  ${['我的设备', '操作记录', '设置与安全'][_page]}',
                       style: const TextStyle(fontSize: 12, color: _muted)),
                   const Spacer(),
                   Text(
@@ -785,7 +994,11 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                             Padding(
                                 padding: const EdgeInsets.only(bottom: 18),
                                 child: _message(_error, error: true)),
-                          _page == 0 ? _devicesView(context) : _historyView(),
+                          _page == 0
+                              ? _devicesView(context)
+                              : _page == 1
+                                  ? _historyView()
+                                  : _settingsView(),
                         ]))),
           ])),
         ]);
@@ -847,6 +1060,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
         if (a.id == b.id) return 0;
         if (a.id == _deviceId) return -1;
         if (b.id == _deviceId) return 1;
+        if (a.favorite != b.favorite) return a.favorite ? -1 : 1;
         return a.displayName.compareTo(b.displayName);
       });
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1064,7 +1278,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                  Text(device.displayName,
+                  Text('${device.favorite ? '★ ' : ''}${device.displayName}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -1114,16 +1328,30 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
                     style: const TextStyle(color: _muted, fontSize: 10))),
             PopupMenuButton<String>(
                 tooltip: '设备管理操作',
-                enabled: device.online,
                 icon: const Icon(Icons.more_horiz, size: 20, color: _muted),
-                onSelected: (action) => _sendCommand(context, device, action),
+                onSelected: (action) => _deviceAction(device, action),
                 itemBuilder: (context) => [
                       const PopupMenuItem(
-                          value: 'get_status', child: Text('查询设备状态')),
+                          value: 'rename', child: Text('修改设备名称')),
                       PopupMenuItem(
+                          value: 'favorite',
+                          child: Text(device.favorite ? '取消收藏' : '收藏设备')),
+                      const PopupMenuItem(
+                          value: 'wake_profile', child: Text('配置远程开机…')),
+                      PopupMenuItem(
+                          value: 'wake',
+                          enabled: !device.online && device.wakeProfile != null,
+                          child: const Text('发送开机请求…')),
+                      PopupMenuItem(
+                          enabled: device.online,
+                          value: 'get_status',
+                          child: Text('查询设备状态')),
+                      PopupMenuItem(
+                          enabled: device.online,
                           value: 'shutdown',
                           child: Text(device.powerEnabled ? '关机…' : '模拟关机…')),
                       PopupMenuItem(
+                          enabled: device.online,
                           value: 'restart',
                           child: Text(device.powerEnabled ? '重启…' : '模拟重启…'))
                     ])
@@ -1177,9 +1405,15 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
       'failed': '执行失败',
       'expired': '已过期',
       'unknown': '结果未知',
-      'cancelled': '已取消'
+      'cancelled': '已取消',
+      'sent': '唤醒包已发出'
     };
-    const actions = {'get_status': '查询状态', 'shutdown': '关机', 'restart': '重启'};
+    const actions = {
+      'get_status': '查询状态',
+      'shutdown': '关机',
+      'restart': '重启',
+      'wake': '远程开机'
+    };
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const Text('ACTIVITY',
           style: TextStyle(fontSize: 10, letterSpacing: 2, color: _muted)),
@@ -1197,9 +1431,15 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
             child: const Center(
                 child: Text('尚未发送设备管理指令。', style: TextStyle(color: _muted)))),
       ..._commands.map((command) {
-        final matches =
-            _devices.where((device) => device.id == command['device_id']);
+        final wake = command['wake'];
+        final targetId = command['action'] == 'wake' && wake is Map
+            ? wake['target_id']
+            : command['device_id'];
+        final matches = _devices.where((device) => device.id == targetId);
         final name = matches.isEmpty ? '设备' : matches.first.displayName;
+        final gateway = command['action'] == 'wake'
+            ? _devices.where((device) => device.id == command['device_id'])
+            : <NexoDevice>[];
         final status = command['status'] as String? ?? '';
         final created = (command['created_at'] as num?)?.toInt() ?? 0;
         return Container(
@@ -1220,6 +1460,9 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
               const SizedBox(height: 10),
               Text(_date(DateTime.fromMillisecondsSinceEpoch(created * 1000)),
                   style: const TextStyle(color: _muted, fontSize: 10)),
+              if (gateway.isNotEmpty)
+                Text('唤醒网关：${gateway.first.displayName}',
+                    style: const TextStyle(color: _muted, fontSize: 11)),
               if ((command['result'] as String? ?? '').isNotEmpty)
                 Padding(
                     padding: const EdgeInsets.only(top: 10),
@@ -1229,8 +1472,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
             ]));
       }),
       const SizedBox(height: 14),
-      _message(
-          '“系统已接受”不代表设备已完成关机或重启；“结果未知”不会自动重试。默认电源操作仅模拟，远程开机仍需后续接入局域网 WoL。'),
+      _message('“系统已接受”不代表已完成关机或重启；“唤醒包已发出”不代表设备已开机。“结果未知”不会自动重试，请以设备实际状态为准。'),
     ]);
   }
 
@@ -1242,7 +1484,7 @@ class _NexoDeskHomePageState extends State<NexoDeskHomePage> {
   void _about(BuildContext context) => showAboutDialog(
           context: context,
           applicationName: 'NexoDesk',
-          applicationVersion: '0.2.0 预览版',
+          applicationVersion: '0.3.0 预览版',
           applicationIcon: _brandMark(),
           applicationLegalese:
               '个人私有远程控制软件\n远控引擎与原生会话界面基于 RustDesk 1.5.3。\n保留 RustDesk 原作者版权，遵循 AGPL-3.0。',

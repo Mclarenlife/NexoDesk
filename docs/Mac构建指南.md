@@ -63,7 +63,7 @@ Rust、Flutter 和 vcpkg 原生库继续按 macOS 12.3 编译，这些组件可�
 
 ## 打包、签名与输出
 
-`macos-bundle.py` 检查应用身份、Flutter 资源和引擎来源，将 `nexodesk-helper` 与 `service` 放入 `Contents/MacOS`。辅助程序随主进程启动，打包不会安装服务。脚本将可能包含多架构的 Flutter 框架裁剪为 arm64，再检查每个 Mach-O 的最低系统版本及动态库引用，拒绝 `/opt/homebrew` 等构建机器路径泄漏、逃出应用的链接、缺失 arm64 和未打包依赖。
+`macos-bundle.py` 检查应用身份、Flutter 资源和引擎来源，将 `nexodesk-helper`、`nexodesk-updater`、`nexodesk-keychain` 与 `service` 放入 `Contents/MacOS`。钥匙串桥接程序由 Swift 编译为 arm64、最低 macOS 13；Go 组件使用 CGO=0。辅助程序随主进程启动，打包不会安装登录前服务。脚本将可能包含多架构的 Flutter 框架裁剪为 arm64，再检查每个 Mach-O 的最低系统版本及动态库引用，拒绝 `/opt/homebrew` 等构建机器路径泄漏、逃出应用的链接、缺失 arm64 和未打包依赖。
 
 默认使用本机自用 ad-hoc 签名：关闭 hardened runtime，逐个从内向外签名，最后运行严格签名验证。它验证应用完整性，不具备 Developer ID 身份，也未通过 Apple 公证。Gatekeeper 首次打开的处理见 `Mac测试说明.md`。可以通过 `--signing-identity 'Developer ID Application: ...'` 使用已安装的签名身份；该分支开启 hardened runtime，但本脚本仍不申请、上传或宣称已完成公证。
 

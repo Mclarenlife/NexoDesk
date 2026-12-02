@@ -44,7 +44,7 @@ def source_files(source):
                 files['rustdesk/' + file.relative_to(source).as_posix()] = (file, 0o100644)
     for overlay in (ROOT / 'desktop/overlays').rglob('*'):
         relative = overlay.relative_to(ROOT / 'desktop/overlays')
-        if overlay.is_file() and relative.parts[0] in ('src', 'flutter'):
+        if overlay.is_file() and relative.parts[0] in ('src', 'flutter', 'libs'):
             file = source / relative
             if not file.is_file():
                 raise RuntimeError('Applied overlay missing: ' + str(relative))
@@ -61,7 +61,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', required=True)
     parser.add_argument('--output-dir', required=True)
-    parser.add_argument('--version', default='0.2.0-preview')
+    parser.add_argument('--version', default='0.3.0-preview')
     args = parser.parse_args()
     if not args.version or any(c not in '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-' for c in args.version):
         raise RuntimeError('Invalid version')

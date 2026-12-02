@@ -52,6 +52,8 @@ $previousDirectory = Get-Location
 $physicalSourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 $mappedBuildDrive = $null
 $proofSources = @('src/nexodesk.rs','src/lib.rs','src/core_main.rs','src/flutter_ffi.rs','src/common.rs','src/hbbs_http/sync.rs','src/privacy_mode/win_topmost_window.rs','src/bridge_generated.rs','src/bridge_generated.io.rs','Cargo.toml','Cargo.lock')
+$proofSources += @('libs/base/src/fs.rs','libs/base/src/fs/nexo_rate_budget.rs')
+$proofSources += @('src/ui_interface.rs','src/ui_cm_interface.rs')
 $sourceHashesBefore = [ordered]@{}
 foreach ($relative in $proofSources) {
     $sourceHashesBefore[$relative] = (Get-FileHash -LiteralPath (Join-Path $physicalSourceRoot $relative) -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -30,6 +30,8 @@ type Config struct {
 	RustDeskID      string
 	Dev             bool
 	EnablePower     bool
+	EnableWOL       bool
+	WOLBroadcasts   []string
 	PollInterval    time.Duration
 }
 
@@ -42,6 +44,7 @@ type Agent struct {
 	hostname string
 	save     func(string, *state) error
 	execute  func(context.Context, string) (string, string)
+	wake     func(context.Context, protocol.WakeTarget) (string, string)
 	now      func() time.Time
 	lock     *os.File
 }
@@ -78,6 +81,20 @@ func New(config Config) (*Agent, error) {
 		return nil, err
 	}
 	config.Server = server
+	if len(config.WOLBroadcasts) > 8 || config.EnableWOL && len(config.WOLBroadcasts) == 0 {
+		return nil, errors.New("WoL requires one to eight allowed LAN broadcasts")
+	}
+	seenBroadcasts := map[string]bool{}
+	for _, broadcast := range config.WOLBroadcasts {
+		if err := ValidateWOLBroadcast(broadcast); err != nil {
+			return nil, err
+		}
+		if seenBroadcasts[broadcast] {
+			return nil, errors.New("duplicate WoL broadcast")
+		}
+		seenBroadcasts[broadcast] = true
+	}
+	config.WOLBroadcasts = append([]string(nil), config.WOLBroadcasts...)
 	if config.DataDir == "" {
 		return nil, errors.New("agent data directory is required")
 	}
@@ -122,6 +139,9 @@ func New(config Config) (*Agent, error) {
 				return errors.New("redirects are forbidden for device credentials")
 			},
 		},
+	}
+	a.wake = func(ctx context.Context, target protocol.WakeTarget) (string, string) {
+		return executeWake(ctx, target, a.config.WOLBroadcasts)
 	}
 	s, err := loadState(a.path)
 	if err == nil {
@@ -259,6 +279,12 @@ func (a *Agent) Handle(ctx context.Context, command protocol.Command) error {
 		rec.Result.Status, rec.Result.Result = "failed", "Command expired before execution"
 	} else if command.Action == "get_status" {
 		rec.Result.Status, rec.Result.Result = "succeeded", "Agent is responding; this does not verify RustDesk availability"
+	} else if command.Action == "wake" {
+		if !a.config.EnableWOL {
+			rec.Result.Status, rec.Result.Result = "failed", "LAN wake is disabled in this gateway's local settings"
+		} else {
+			rec.Result.Status, rec.Result.Result = a.wake(ctx, *command.Wake)
+		}
 	} else if !a.config.EnablePower || !command.AllowPower {
 		rec.Result.Status, rec.Result.Result = "simulated", "Dry run: "+command.Action+" was validated; no system power action was performed"
 	} else {
@@ -299,7 +325,7 @@ func (a *Agent) Poll(ctx context.Context) error {
 	var response protocol.PollResponse
 	if err := a.request(ctx, "/api/v1/agent/poll", protocol.PollRequest{
 		DeviceID: a.state.DeviceID, Hostname: a.hostname, OS: runtime.GOOS,
-		RustDeskID: a.config.RustDeskID, AgentVersion: protocol.AgentVersion, PowerEnabled: a.config.EnablePower,
+		RustDeskID: a.config.RustDeskID, AgentVersion: protocol.AgentVersion, PowerEnabled: a.config.EnablePower, WOLEnabled: a.config.EnableWOL,
 	}, &response, true); err != nil {
 		return err
 	}

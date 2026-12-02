@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parent.parent
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--source',default=str(ROOT/'.tools/rustdesk-src/rustdesk-1.5.3'))
-    parser.add_argument('--version',default='0.2.0-preview')
+    parser.add_argument('--version',default='0.3.0-preview')
     parser.add_argument('--vc-runtime-dir',required=True,help='Visual Studio x64 Microsoft.VC143.CRT redistributable directory')
     args=parser.parse_args()
     source=Path(args.source).resolve()
@@ -43,8 +43,9 @@ def main():
         if not path.is_relative_to(source) or hashlib.sha256(path.read_bytes()).hexdigest()!=digest.lower():
             raise RuntimeError('Source changed since core compilation: '+name)
     helper=ROOT/'dist/nexodesk-helper.exe'
+    updater=ROOT/'dist/nexodesk-updater.exe'
     virtual=source/'target/release/deps/dylib_virtual_display.dll'
-    for file in [helper,virtual,source/'LICENCE']:
+    for file in [helper,updater,virtual,source/'LICENCE']:
         if not file.is_file(): raise RuntimeError('Required file missing: '+str(file))
     runtime=Path(args.vc_runtime_dir).resolve()
     for name in ['msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll']:
@@ -69,6 +70,7 @@ def main():
         destination.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(file,destination)
     shutil.copy2(helper,stage/helper.name)
+    shutil.copy2(updater,stage/updater.name)
     shutil.copy2(virtual,stage/virtual.name)
     for file in runtime.glob('*.dll'):
         destination=stage/file.name
@@ -78,7 +80,7 @@ def main():
     shutil.copy2(ROOT/'desktop/UPSTREAM.md',stage/'源码与许可.md')
     shutil.copy2(ROOT/'docs/开始使用.md',stage/'开始使用.md')
     shutil.copy2(record_path,stage/'CORE-BUILD.json')
-    (stage/'BUILD.json').write_text(json.dumps({'product':'NexoDesk','version':args.version,'upstream':json.loads((source/'NEXODESK_UPSTREAM.json').read_text()),'core_sha256':hashlib.sha256(core.read_bytes()).hexdigest(),'management_origin':'https://desk.mclary.site'},ensure_ascii=False,indent=2),encoding='utf-8')
+    (stage/'BUILD.json').write_text(json.dumps({'product':'NexoDesk','version':args.version,'platform':'windows-x64','upstream':json.loads((source/'NEXODESK_UPSTREAM.json').read_text()),'core_sha256':hashlib.sha256(core.read_bytes()).hexdigest(),'management_origin':'https://desk.mclary.site'},ensure_ascii=False,indent=2),encoding='utf-8')
     source_zip=ROOT/'dist'/f'NexoDesk-{args.version}-source.zip'
     files={}
     # Exact downloaded source manifest, plus generated bridge files and overlays.
@@ -88,7 +90,7 @@ def main():
             if item['type']=='blob':
                 relative=prefix/item['path']
                 files['rustdesk/'+relative.as_posix()]=source/relative
-    for base in [ROOT/'desktop/overlays/src', ROOT/'desktop/overlays/flutter']:
+    for base in [ROOT/'desktop/overlays/src', ROOT/'desktop/overlays/flutter', ROOT/'desktop/overlays/libs']:
         for file in base.rglob('*'):
             if file.is_file():
                 relative=file.relative_to(ROOT/'desktop/overlays')
@@ -98,7 +100,7 @@ def main():
     for directory in ['cmd','internal','scripts','desktop','deploy','docs']:
         for file in (ROOT/directory).rglob('*'):
             if file.is_file() and '.git' not in file.parts and 'rustdesk' not in file.relative_to(ROOT).parts[1:]:
-                if file.suffix in ('.py','.ps1','.sh','.go','.dart','.rs','.md','.svg','.png','.ico','.css','.js','.html','.service','.timer','.conf','.example','.json','.toml','.yaml','.yml','.txt','.cmake','.patch','.diff','.xcconfig','.plist','.pbxproj','.xcscheme','.xib') or file.name in ('AGENTS.md','Caddyfile'):
+                if file.suffix in ('.py','.ps1','.sh','.go','.dart','.rs','.swift','.md','.svg','.png','.ico','.css','.js','.html','.service','.timer','.conf','.example','.json','.toml','.yaml','.yml','.txt','.cmake','.patch','.diff','.xcconfig','.plist','.pbxproj','.xcscheme','.xib') or file.name in ('AGENTS.md','Caddyfile'):
                     files['nexodesk/'+file.relative_to(ROOT).as_posix()]=file
     for name in ['go.mod','go.sum','README.md','.gitignore']:
         files['nexodesk/'+name]=ROOT/name
