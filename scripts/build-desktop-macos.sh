@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build only on Apple Silicon. No prebuilt RustDesk client is downloaded.
+# Build only Apple Silicon output. No prebuilt RustDesk client is downloaded.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE="$ROOT/.tools/rustdesk-macos/rustdesk-1.5.3"
@@ -9,6 +9,7 @@ OUTPUT="$ROOT/dist/macos"
 JOBS=2
 VERSION=0.2.0-preview
 IDENTITY=-
+CROSS_ARM64=0
 VCPKG_COMMIT=9e593bb18ea69cc5095e012465dcd675a822ed0d
 RUST_VERSION=1.98.1
 while [[ $# -gt 0 ]]; do
@@ -20,12 +21,24 @@ while [[ $# -gt 0 ]]; do
     --jobs) JOBS="$2"; shift 2;;
     --version) VERSION="$2"; shift 2;;
     --signing-identity) IDENTITY="$2"; shift 2;;
-    --help) printf '%s\n' 'Usage: bash scripts/build-desktop-macos.sh [--source PATH] [--flutter-root PATH] [--vcpkg-root PATH] [--output-dir PATH] [--jobs N] [--version VERSION] [--signing-identity IDENTITY]'; exit 0;;
+    --cross-arm64) CROSS_ARM64=1; shift;;
+    --help) printf '%s\n' 'Usage: bash scripts/build-desktop-macos.sh [--source PATH] [--flutter-root PATH] [--vcpkg-root PATH] [--output-dir PATH] [--jobs N] [--version VERSION] [--signing-identity IDENTITY] [--cross-arm64]'; exit 0;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2;;
   esac
 done
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || fail 'Run this script on an Apple Silicon Mac, outside Rosetta.'
+[[ "$(uname -s)" == Darwin ]] || fail 'Run this script on macOS with full Xcode.'
+HOST_ARCH="$(uname -m)"
+HOST_TRIPLET=arm64-osx
+GO_HOST_ARCH=arm64
+if [[ "$CROSS_ARM64" == 1 ]]; then
+  [[ "$HOST_ARCH" == x86_64 ]] || fail '--cross-arm64 is only for an Intel macOS build host; use the native path on Apple Silicon.'
+  HOST_TRIPLET=x64-osx
+  GO_HOST_ARCH=amd64
+  printf '%s\n' 'Cross-building arm64 on Intel macOS: the final app cannot be executed on this build host.'
+else
+  [[ "$HOST_ARCH" == arm64 ]] || fail 'Use native Apple Silicon, or explicitly select --cross-arm64 on an Intel Mac.'
+fi
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail '--jobs must be positive'
 [[ "$VERSION" =~ ^[0-9A-Za-z.-]+$ ]] || fail 'Invalid version'
 for tool in xcrun xcodebuild codesign lipo otool install_name_tool hdiutil ditto git python3 cargo rustup go cmake pkg-config pod nasm; do
@@ -66,7 +79,7 @@ version = json.load(open(sys.argv[1]))['frameworkVersion']
 if version != '3.44.9':
     raise SystemExit(f'Expected Flutter 3.44.9, found {version}')
 PY
-[[ "$(go env GOHOSTARCH)" == arm64 ]] || fail 'Use a native arm64 Go SDK'
+[[ "$(go env GOHOSTARCH)" == "$GO_HOST_ARCH" ]] || fail "Use a native $GO_HOST_ARCH Go SDK for this build host"
 if [[ -z "${LIBCLANG_PATH:-}" ]]; then
   command -v brew >/dev/null || fail 'Set LIBCLANG_PATH to the LLVM lib directory'
   export LIBCLANG_PATH="$(brew --prefix llvm)/lib"
@@ -94,7 +107,7 @@ set(VCPKG_CMAKE_SYSTEM_NAME Darwin)
 set(VCPKG_OSX_ARCHITECTURES arm64)
 set(VCPKG_OSX_DEPLOYMENT_TARGET 12.3)
 CMAKE
-"$VCPKG_ROOT/vcpkg" install --classic --triplet arm64-osx --host-triplet arm64-osx \
+"$VCPKG_ROOT/vcpkg" install --classic --triplet arm64-osx --host-triplet "$HOST_TRIPLET" \
   --overlay-triplets="$TRIPLETS" --overlay-ports="$SOURCE/res/vcpkg" \
   aom libvpx libyuv opus libjpeg-turbo
 export PKG_CONFIG_PATH="$VCPKG_INSTALLED_ROOT/arm64-osx/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -142,15 +155,23 @@ cd "$SOURCE/flutter"
 # ad-hoc builds deliberately have no hardened runtime/library validation flag.
 export FLUTTER_XCODE_ARCHS=arm64
 export FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES
+if [[ "$CROSS_ARM64" == 1 ]]; then
+  # Keep the requested arm64 slice on the generic release destination instead
+  # of filtering it by the Intel build host's active architecture.
+  export FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO
+fi
 export FLUTTER_XCODE_CODE_SIGNING_ALLOWED=NO
 export FLUTTER_XCODE_CODE_SIGNING_REQUIRED=NO
 export FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=NO
 flutter build macos --release --no-pub
 cd "$ROOT"
-python3 "$ROOT/scripts/macos-bundle.py" \
-  --source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Products/Release/NexoDesk.app" \
-  --core "$SOURCE/target/release/liblibrustdesk.dylib" --service "$NATIVE/service" \
-  --helper "$ROOT/.tools/macos/bin/nexodesk-helper" --output-dir "$OUTPUT" \
-  --version "$VERSION" --signing-identity "$IDENTITY"
+BUNDLE_ARGS=(--source "$SOURCE" --app "$SOURCE/flutter/build/macos/Build/Products/Release/NexoDesk.app"
+  --core "$SOURCE/target/release/liblibrustdesk.dylib" --service "$NATIVE/service"
+  --helper "$ROOT/.tools/macos/bin/nexodesk-helper" --output-dir "$OUTPUT"
+  --version "$VERSION" --signing-identity "$IDENTITY")
+if [[ "$CROSS_ARM64" == 1 ]]; then
+  BUNDLE_ARGS+=(--cross-arm64)
+fi
+python3 "$ROOT/scripts/macos-bundle.py" "${BUNDLE_ARGS[@]}"
 python3 "$ROOT/scripts/package-macos-source.py" --source "$SOURCE" --output-dir "$OUTPUT" --version "$VERSION"
 printf 'Mac build complete: %s\n' "$OUTPUT"

@@ -1,4 +1,4 @@
-# Apple Silicon 原生构建
+# Apple Silicon 应用构建
 
 本脚本从 NexoDesk 的固定分支源码编译 Rust 引擎、Flutter 界面及 Go 辅助程序，不下载或套壳官方 RustDesk 客户端。只生成 `arm64`，最低 macOS 12.3。Windows 的源码目录、SDK、缓存与已有产物不参与 Mac 构建。
 
@@ -6,7 +6,7 @@
 
 ## 固定版本和构建主机
 
-使用 Apple Silicon Mac 或 GitHub 的 `macos-15` arm64 runner，准备完整 Xcode（含 macOS SDK）、已接受的 Xcode 许可、CocoaPods、CMake、pkg-config、LLVM、Git、Python 3.9+，以及以下 SDK：
+默认使用 Apple Silicon Mac 或 GitHub 的 `macos-15` / `macos-26` arm64 runner，准备完整 Xcode（含 macOS SDK）、已接受的 Xcode 许可、CocoaPods、CMake、pkg-config、LLVM、Git、Python 3.9+，以及以下 SDK。ARM64 构建机器暂时不可用时，可显式选择 Intel Mac 交叉构建备用路径，产物仍只包含 ARM64：
 
 | 组件 | 固定版本或提交 |
 | --- | --- |
@@ -47,6 +47,8 @@ bash scripts/build-desktop-macos.sh \
 
 脚本可传 `--vcpkg-root` 指定已有固定版本的 vcpkg；目录不存在时会自动获取并 bootstrap。可传 `--version` 更改包版本。输出已存在时拒绝覆盖，重新构建请使用新的 `--output-dir` 或版本。源码与 SDK 路径可以包含空格。
 
+Intel Mac 备用构建须额外传 `--cross-arm64`，使用 x64 宿主版 Flutter 3.44.9 和 amd64 Go SDK。脚本仅在 Darwin/x86_64 宿主接受该开关，vcpkg 宿主 triplet 为 `x64-osx`，目标仍为 `arm64-osx`；Rust 目标、Go 输出与 Xcode `ARCHS` 仍固定 ARM64。Flutter 3.44.9 的 `gen_snapshot_arm64` 包含可在 Intel 上运行的宿主切片，能够生成 ARM64 AOT。交叉构建同时设置 `ONLY_ACTIVE_ARCH=NO`，避免 Intel 宿主架构过滤目标切片。使用本机 Apple Silicon 时不要传此开关。
+
 `CARGO_TARGET_DIR`、`PUB_CACHE` 可由 CI 指定，默认置于项目 `.tools/macos` 下。设置 `CARGO_HOME`、`RUSTUP_HOME` 后，需要事先把固定 Rust 工具链安装到对应位置。默认并行度为 2，Rust 使用 `CARGO_PROFILE_RELEASE_LTO=thin`，保留上游 `codegen-units=1`，并顺序完成引擎和 service 的最终链接，以降低 7 GB CI 主机上的内存峰值。可以用 `--jobs` 和相应环境变量调整；实际设置记入构建报告。脚本默认不安装系统服务，不修改用户权限，也不读取或写入管理账号密码。
 
 ## 构建取舍
@@ -63,7 +65,9 @@ vcpkg 仅构建 `aom`、`libvpx`、`libyuv`、`opus`、`libjpeg-turbo`，以静�
 
 默认使用本机自用 ad-hoc 签名：关闭 hardened runtime，逐个从内向外签名，最后运行严格签名验证。它验证应用完整性，不具备 Developer ID 身份，也未通过 Apple 公证。Gatekeeper 首次打开的处理见 `Mac测试说明.md`。可以通过 `--signing-identity 'Developer ID Application: ...'` 使用已安装的签名身份；该分支开启 hardened runtime，但本脚本仍不申请、上传或宣称已完成公证。
 
-签名后，脚本实际执行应用主程序的 `--version`，限时 20 秒，要求正常退出并准确输出 Rust 引擎版本 `1.5.3`。该命令在固定上游源码中先于远控服务和 Flutter 界面启动返回，不启动远控或请求录屏等系统权限。检查清除 `DYLD_*` 注入变量并使用临时工作目录；真实 stdout、stderr、退出码记入应用外的构建报告，不改动已签名资源。此检查证明签名后的程序能完成动态加载并进入 Rust 核心；应用包版本仍为 `0.2.0-preview`，不能替代双机功能测试。
+签名后，原生 Apple Silicon 构建会实际执行应用主程序的 `--version`，限时 20 秒，要求正常退出并准确输出 Rust 引擎版本 `1.5.3`。该命令在固定上游源码中先于远控服务和 Flutter 界面启动返回，不启动远控或请求录屏等系统权限。检查清除 `DYLD_*` 注入变量并使用临时工作目录；真实 stdout、stderr、退出码记入应用外的构建报告，不改动已签名资源。此检查证明签名后的程序能完成动态加载并进入 Rust 核心；应用包版本仍为 `0.2.0-preview`，不能替代双机功能测试。
+
+Intel 交叉构建无法执行 ARM64 成品，因此只在显式 `--cross-arm64` 且宿主为 x86_64 时跳过这项运行检查；架构、最低系统版本、依赖、签名和源码一致性检查照常执行。构建报告记录 `build_host.cross_compiled=true`、`smoke_check.status=not_run`、空退出码和原因，不写入已实测的 `engine_version`。必须由 M 芯片 Mac 验证首次启动及双机功能，不能将该备用构建称为启动测试通过。
 
 成功后 `dist/macos` 包含：
 

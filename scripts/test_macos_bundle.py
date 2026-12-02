@@ -117,5 +117,46 @@ class StartupValidationTests(unittest.TestCase):
                 bundle.smoke_version(self.executable)
 
 
+class BuildHostValidationTests(unittest.TestCase):
+    executable = StartupValidationTests.executable
+
+    def test_native_host_must_execute_startup_check(self):
+        passed = {'status': 'passed', 'returncode': 0, 'engine_version': '1.5.3'}
+        with patch.object(bundle.platform, 'system', return_value='Darwin'), \
+                patch.object(bundle.platform, 'machine', return_value='arm64'), \
+                patch.object(bundle, 'smoke_version', return_value=passed) as smoke:
+            self.assertEqual(bundle.check_signed_startup(self.executable, False), passed)
+            smoke.assert_called_once_with(self.executable)
+
+    def test_explicit_intel_cross_build_records_unexecuted_check(self):
+        with patch.object(bundle.platform, 'system', return_value='Darwin'), \
+                patch.object(bundle.platform, 'machine', return_value='x86_64'), \
+                patch.object(bundle, 'smoke_version') as smoke:
+            result = bundle.check_signed_startup(self.executable, True)
+            smoke.assert_not_called()
+        self.assertEqual(result['status'], 'not_run')
+        self.assertIsNone(result['returncode'])
+        self.assertIn('cannot_execute_arm64', result['reason'])
+        self.assertNotIn('engine_version', result)
+
+    def test_native_host_cannot_skip_startup_check_with_cross_flag(self):
+        with patch.object(bundle.platform, 'system', return_value='Darwin'), \
+                patch.object(bundle.platform, 'machine', return_value='arm64'), \
+                patch.object(bundle, 'smoke_version') as smoke:
+            with self.assertRaisesRegex(RuntimeError, 'requires an Intel'):
+                bundle.check_signed_startup(self.executable, True)
+            smoke.assert_not_called()
+
+    def test_cross_mode_does_not_admit_non_mac_or_unselected_intel_hosts(self):
+        for system, architecture, cross in [('Linux', 'x86_64', True),
+                                             ('Darwin', 'x86_64', False),
+                                             ('Darwin', 'unknown', True)]:
+            with self.subTest(system=system, architecture=architecture, cross=cross):
+                with patch.object(bundle.platform, 'system', return_value=system), \
+                        patch.object(bundle.platform, 'machine', return_value=architecture):
+                    with self.assertRaises(RuntimeError):
+                        bundle.validate_build_host(cross)
+
+
 if __name__ == '__main__':
     unittest.main()

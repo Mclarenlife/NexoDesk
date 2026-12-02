@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Free standard Apple Silicon runner
+        description: Free standard build host (Apple Silicon output only)
         type: choice
         required: true
         default: macos-15
         options:
           - macos-15
           - macos-26
+          - macos-15-intel
   push:
     branches: [main]
     paths:
@@ -28,21 +29,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-arm64-${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}-${{ github.ref }}
+  group: macos-arm64-${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Apple Silicon / macOS 12.3+
-    # Both labels are free standard ARM64 images for public repositories.
-    # Normalize the input so API dispatches cannot select Intel or paid runners.
-    runs-on: ${{ inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
+    # All three hosts are free standard images for public repositories.
+    # Intel is an explicit manual cross-build fallback; output remains arm64.
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-15-intel' || inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 180
     defaults:
       run:
         shell: bash
     env:
       CI: 'true'
+      BUILD_HOST_ARCH: ${{ inputs.runner == 'macos-15-intel' && 'x86_64' || 'arm64' }}
+      BUILD_GO_HOST_ARCH: ${{ inputs.runner == 'macos-15-intel' && 'amd64' || 'arm64' }}
       RUSTUP_TOOLCHAIN: 1.98.1
       RUSTUP_HOME: ${{ github.workspace }}/.tools/mac-ci/rustup
       CARGO_HOME: ${{ github.workspace }}/.tools/mac-ci/cargo
@@ -55,7 +58,7 @@ jobs:
       VCPKG_ROOT: ${{ github.workspace }}/.tools/mac-ci/vcpkg
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/.tools/mac-ci/vcpkg-cache
       NASM_ROOT: ${{ github.workspace }}/.tools/mac-ci/nasm-2.16.03
-      NEXODESK_CACHE_PREFIX: ${{ inputs.runner == 'macos-26' && 'macos26' || 'macos15' }}-arm64-rust1.98.1-flutter3.44.9-nasm2.16.03-vcpkg9e593bb-v2
+      NEXODESK_CACHE_PREFIX: ${{ inputs.runner == 'macos-15-intel' && 'macos15-intel-x64-to-arm64' || inputs.runner == 'macos-26' && 'macos26-arm64' || 'macos15-arm64' }}-rust1.98.1-flutter3.44.9-nasm2.16.03-vcpkg9e593bb-v2
       MACOSX_DEPLOYMENT_TARGET: '12.3'
       NEXODESK_SOURCE: ${{ github.workspace }}/.tools/rustdesk-macos/rustdesk-1.5.3
 
@@ -66,12 +69,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Verify native Apple Silicon runner
+      - name: Verify selected build host architecture
         id: host
         run: |
           set -euo pipefail
           test "$(uname -s)" = Darwin
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "$BUILD_HOST_ARCH"
           mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$PUB_CACHE" "$VCPKG_DEFAULT_BINARY_CACHE" .tools/mac-ci/logs
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
           xcodebuild -version
@@ -80,11 +83,11 @@ jobs:
           df -h "$GITHUB_WORKSPACE"
           python3 -m unittest discover -s scripts -p test_macos_bundle.py
 
-      - name: Set up Go 1.27.4 for arm64
+      - name: Set up Go 1.27.4 for the build host
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.4'
-          architecture: arm64
+          architecture: ${{ inputs.runner == 'macos-15-intel' && 'x64' || 'arm64' }}
           cache: true
 
       - name: Restore native dependency and compilation caches
@@ -120,9 +123,10 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal --component rustfmt --target aarch64-apple-darwin
           rustc --version
           go version
+          test "$(go env GOHOSTARCH)" = "$BUILD_GO_HOST_ARCH"
           pod --version
 
-      - name: Build verified NASM 2.16.03 for arm64
+      - name: Build verified NASM 2.16.03 for the build host
         run: |
           set -euo pipefail
           if [[ ! -x "$NASM_ROOT/bin/nasm" ]]; then
@@ -136,25 +140,32 @@ jobs:
             tar -xzf "$archive" -C "$build_dir"
             (
               cd "$build_dir/nasm-2.16.03"
-              CC="$(xcrun --find clang)" CFLAGS='-O2 -arch arm64' LDFLAGS='-arch arm64' \
+              CC="$(xcrun --find clang)" CFLAGS="-O2 -arch $BUILD_HOST_ARCH" LDFLAGS="-arch $BUILD_HOST_ARCH" \
                 sh ./configure --prefix="$NASM_ROOT"
               make -j2
               make install
             ) 2>&1 | tee .tools/mac-ci/logs/nasm-build.log
           fi
           [[ "$("$NASM_ROOT/bin/nasm" --version)" == 'NASM version 2.16.03 '* ]]
-          test "$(lipo -archs "$NASM_ROOT/bin/nasm")" = arm64
+          test "$(lipo -archs "$NASM_ROOT/bin/nasm")" = "$BUILD_HOST_ARCH"
           "$NASM_ROOT/bin/nasm" --version
           echo "$NASM_ROOT/bin" >> "$GITHUB_PATH"
 
-      - name: Install verified Flutter 3.44.9 arm64 SDK
+      - name: Install verified Flutter 3.44.9 SDK for the build host
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/nexodesk-flutter-3.44.9-arm64.zip"
+          archive="$RUNNER_TEMP/nexodesk-flutter-3.44.9-$BUILD_HOST_ARCH.zip"
+          if [[ "$BUILD_HOST_ARCH" == x86_64 ]]; then
+            sdk_file=flutter_macos_3.44.9-stable.zip
+            sdk_sha256=4ffed93b2059aa4cfa829723ce3a31c48988bbdbfc014af870c7dfe937ecc0fa
+          else
+            sdk_file=flutter_macos_arm64_3.44.9-stable.zip
+            sdk_sha256=9b5849dec51d5f6f9ee55f5e8fb67d07236369e2f5ab4c834a9a81d96f826dc0
+          fi
           curl --fail --location --silent --show-error --retry 3 \
-            https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/flutter_macos_arm64_3.44.9-stable.zip \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$sdk_file" \
             --output "$archive"
-          echo "9b5849dec51d5f6f9ee55f5e8fb67d07236369e2f5ab4c834a9a81d96f826dc0  $archive" | shasum -a 256 --check
+          echo "$sdk_sha256  $archive" | shasum -a 256 --check
           ditto -x -k "$archive" "$(dirname "$FLUTTER_ROOT")"
           rm "$archive"
           echo "$FLUTTER_ROOT/bin" >> "$GITHUB_PATH"
@@ -188,10 +199,13 @@ jobs:
       - name: Build, verify and package NexoDesk
         run: |
           set -euo pipefail
-          bash scripts/build-desktop-macos.sh \
-            --source "$NEXODESK_SOURCE" --flutter-root "$FLUTTER_ROOT" \
-            --vcpkg-root "$VCPKG_ROOT" --output-dir "$GITHUB_WORKSPACE/dist/macos" \
-            --jobs 2 --signing-identity '-' 2>&1 | tee .tools/mac-ci/logs/build.log
+          build_args=(--source "$NEXODESK_SOURCE" --flutter-root "$FLUTTER_ROOT"
+            --vcpkg-root "$VCPKG_ROOT" --output-dir "$GITHUB_WORKSPACE/dist/macos"
+            --jobs 2 --signing-identity '-')
+          if [[ "$BUILD_HOST_ARCH" == x86_64 ]]; then
+            build_args+=(--cross-arm64)
+          fi
+          bash scripts/build-desktop-macos.sh "${build_args[@]}" 2>&1 | tee .tools/mac-ci/logs/build.log
 
       - name: Upload installation packages and corresponding source
         id: packages
@@ -222,6 +236,9 @@ jobs:
             echo '- 仅支持 Apple Silicon，最低 macOS 12.3。'
             echo '- 本地 ad-hoc 签名；未使用 Apple Developer ID 签名或公证。'
             echo '- 架构、动态库、签名与包结构由构建脚本检查；双机远程控制和文件传输仍需实机测试。'
+            if [[ "$BUILD_HOST_ARCH" == x86_64 ]]; then
+              echo '- 本次在 Intel 宿主交叉编译 ARM64；未执行 ARM64 应用启动测试，需在苹果 M 芯片 Mac 上验证。'
+            fi
             echo '- 产物保留 14 天；可见性随仓库访问权限，不自动创建 Release。'
           } >> "$GITHUB_STEP_SUMMARY"
 

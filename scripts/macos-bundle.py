@@ -185,9 +185,31 @@ def smoke_version(executable):
     if reported != ENGINE_VERSION:
         raise RuntimeError(f'Signed app reported engine version {reported!r}, expected {ENGINE_VERSION}')
     print(f'Signed app startup check passed: engine {reported}')
-    return {'command': f'Contents/MacOS/{executable.name} --version',
+    return {'status': 'passed', 'command': f'Contents/MacOS/{executable.name} --version',
             'timeout_seconds': timeout_seconds, 'returncode': result.returncode,
             'stdout': result.stdout, 'stderr': result.stderr, 'engine_version': reported}
+
+
+def validate_build_host(cross_arm64):
+    if platform.system() != 'Darwin':
+        raise RuntimeError('Packaging requires macOS with Xcode tools')
+    architecture = platform.machine()
+    expected = 'x86_64' if cross_arm64 else 'arm64'
+    if architecture != expected:
+        raise RuntimeError('--cross-arm64 requires an Intel macOS host; native packaging requires Apple Silicon')
+    return {'system': 'Darwin', 'architecture': architecture, 'cross_compiled': cross_arm64}
+
+
+def check_signed_startup(executable, cross_arm64):
+    # Validate again at this boundary so a caller cannot skip the native check
+    # by passing the cross flag on a host that can execute the arm64 app.
+    validate_build_host(cross_arm64)
+    if not cross_arm64:
+        return smoke_version(executable)
+    print('Signed arm64 app startup check not run: Intel build host cannot execute arm64 code.')
+    return {'status': 'not_run', 'command': f'Contents/MacOS/{executable.name} --version',
+            'returncode': None, 'reason': 'cross_compiled_on_x86_64_host_cannot_execute_arm64',
+            'stdout': None, 'stderr': None}
 
 
 def main():
@@ -196,9 +218,10 @@ def main():
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--version', default='0.2.0-preview')
     parser.add_argument('--signing-identity', default='-')
+    parser.add_argument('--cross-arm64', action='store_true',
+                        help='Explicit Intel macOS host fallback; output remains arm64 and its execution is not tested')
     args = parser.parse_args()
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise RuntimeError('Packaging requires a native Apple Silicon Mac')
+    build_host = validate_build_host(args.cross_arm64)
     if not re.fullmatch(r'[A-Za-z0-9.-]+', args.version):
         raise RuntimeError('Invalid version')
     source, built_app, output = args.source.resolve(), args.app.resolve(), args.output_dir.resolve()
@@ -255,6 +278,7 @@ def main():
                  'src/bridge_generated.io.rs', 'flutter/pubspec.yaml', 'flutter/pubspec.lock',
                  'flutter/lib/generated_bridge.dart', 'flutter/lib/generated_bridge.freezed.dart']
     record = {'product': 'NexoDesk', 'version': args.version, 'architecture': 'arm64',
+              'build_host': build_host,
               'expected_engine_version': ENGINE_VERSION,
               'minimum_macos': '12.3', 'created_utc': datetime.now(timezone.utc).isoformat(),
               'features': ['flutter', 'screencapturekit'], 'hardware_codec': False,
@@ -271,11 +295,12 @@ def main():
     build_json = resources / 'NEXODESK-BUILD.json'
     build_json.write_text(json.dumps(record, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     signature = sign(app, binaries, args.signing_identity, source / 'flutter/macos/Runner/Release.entitlements')
-    smoke = smoke_version(executable)
+    smoke = check_signed_startup(executable, args.cross_arm64)
     # Keep the post-signing report outside the sealed app; do not invalidate its
     # resource signature by adding the result to the in-app build record.
     record['smoke_check'] = smoke
-    record['engine_version'] = smoke['engine_version']
+    if smoke['status'] == 'passed':
+        record['engine_version'] = smoke['engine_version']
     record['codesign'] = signature
     record['signed_mach_o_sha256'] = {path.relative_to(app).as_posix(): digest(path) for path in binaries}
     report_path = output / (basename + '-build.json')
