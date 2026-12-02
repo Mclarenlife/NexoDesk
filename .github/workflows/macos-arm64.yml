@@ -134,6 +134,10 @@ jobs:
       - name: Build verified NASM 2.16.03 for the build host
         run: |
           set -euo pipefail
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          test -d "$SDKROOT"
+          diagnostics_dir="$GITHUB_WORKSPACE/.tools/mac-ci/logs"
+          mkdir -p "$diagnostics_dir"
           if [[ ! -x "$NASM_ROOT/bin/nasm" ]]; then
             archive="$RUNNER_TEMP/nexodesk-nasm-2.16.03.tar.gz"
             build_dir="$RUNNER_TEMP/nexodesk-nasm-build"
@@ -145,11 +149,16 @@ jobs:
             tar -xzf "$archive" -C "$build_dir"
             (
               cd "$build_dir/nasm-2.16.03"
-              CC="$(xcrun --find clang)" CFLAGS="-O2 -arch $BUILD_HOST_ARCH" LDFLAGS="-arch $BUILD_HOST_ARCH" \
+              # Preserve the compiler's actual diagnostics if configure or make
+              # fails; its short console error alone omits the cause.
+              trap 'nasm_status=$?; if [[ -f config.log ]]; then cp config.log "$diagnostics_dir/nasm-config.log" || true; if [[ "$nasm_status" -ne 0 ]]; then cat config.log; fi; fi; exit "$nasm_status"' EXIT
+              CC="$(xcrun --sdk macosx --find clang)" \
+                CFLAGS="-O2 -arch $BUILD_HOST_ARCH -isysroot $SDKROOT" \
+                LDFLAGS="-arch $BUILD_HOST_ARCH -isysroot $SDKROOT" \
                 sh ./configure --prefix="$NASM_ROOT"
               make -j2
               make install
-            ) 2>&1 | tee .tools/mac-ci/logs/nasm-build.log
+            ) 2>&1 | tee "$diagnostics_dir/nasm-build.log"
           fi
           [[ "$("$NASM_ROOT/bin/nasm" --version)" == 'NASM version 2.16.03 '* ]]
           test "$(lipo -archs "$NASM_ROOT/bin/nasm")" = "$BUILD_HOST_ARCH"
