@@ -1,5 +1,6 @@
 """Regression checks for bundle validation; no macOS tools required."""
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -89,6 +90,12 @@ class DependencyValidationTests(unittest.TestCase):
             return 'arm64'
         if tool == 'otool' and args[0] == '-l':
             return self.commands[Path(args[1]).resolve()]
+        if tool == 'install_name_tool' and args[0] == '-delete_rpath':
+            path = Path(args[2]).resolve()
+            command = f'cmd LC_RPATH\ncmdsize 64\npath {args[1]} (offset 12)'
+            self.assertIn(command, self.commands[path])
+            self.commands[path] = self.commands[path].replace(command, '')
+            return ''
         self.fail(f'Unexpected tool: {tool} {args}')
 
     def image(self, relative, executable=False, rpaths=(), loads=(), identity=None, minimum='12.3.0'):
@@ -110,6 +117,49 @@ class DependencyValidationTests(unittest.TestCase):
 
     def verify(self):
         return bundle.verify_links(self.app, self.main, list(self.commands))
+
+    def test_build_toolchain_rpath_removed_while_system_and_bundle_paths_remain(self):
+        build_path = '/Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx'
+        keep = ['/usr/lib', '/usr/lib/swift', '/System/Library',
+                '/System/Library/Frameworks', '@executable_path/../Frameworks', '@loader_path']
+        self.configure(self.main, rpaths=[build_path, '/opt/homebrew/lib', *keep],
+                       loads=['@rpath/libcore.dylib', '/usr/lib/swift/libswiftCore.dylib'])
+        self.image('Contents/Frameworks/libcore.dylib')
+        self.assertEqual(bundle.remove_build_host_rpaths(self.main), [build_path, '/opt/homebrew/lib'])
+        self.assertEqual(bundle.load_commands(self.main)[0], keep)
+        self.verify()
+
+    def test_removing_needed_build_path_does_not_hide_unresolved_dependency(self):
+        self.configure(self.main, rpaths=['/build-machine/libraries'],
+                       loads=['@rpath/libnotbundled.dylib'])
+        bundle.remove_build_host_rpaths(self.main)
+        with self.assertRaisesRegex(RuntimeError, 'Unresolved bundled'):
+            self.verify()
+
+    def test_absolute_build_dependency_is_not_rewritten_by_rpath_cleanup(self):
+        self.configure(self.main, rpaths=['/opt/homebrew/lib'],
+                       loads=['/opt/homebrew/lib/libnotbundled.dylib'])
+        bundle.remove_build_host_rpaths(self.main)
+        with self.assertRaisesRegex(RuntimeError, 'Nonrelocatable dependency'):
+            self.verify()
+
+    def test_system_prefix_traversal_is_not_treated_as_system_path(self):
+        self.configure(self.main, rpaths=['/usr/lib/../../Applications/Build'],
+                       loads=['/usr/lib/../../Applications/Build/libbad.dylib'])
+        self.assertEqual(bundle.remove_build_host_rpaths(self.main), ['/usr/lib/../../Applications/Build'])
+        with self.assertRaisesRegex(RuntimeError, 'Nonrelocatable dependency'):
+            self.verify()
+
+    def test_diagnostics_include_all_images_before_loader_failure(self):
+        self.configure(self.main, loads=['@rpath/libmissing.dylib'])
+        self.image('Contents/MacOS/nexodesk-helper', executable=True, minimum='13.0')
+        with patch('builtins.print') as output:
+            bundle.print_macho_diagnostics(list(self.commands), {})
+            with self.assertRaisesRegex(RuntimeError, 'Unresolved bundled'):
+                self.verify()
+        records = [json.loads(call.args[0].removeprefix('Mach-O ')) for call in output.call_args_list]
+        self.assertEqual({record['path'] for record in records}, {str(path) for path in self.commands})
+        self.assertTrue(all({'path', 'minimum_macos', 'rpaths', 'dependencies'} <= record.keys() for record in records))
 
     def test_macos_13_helper_is_accepted_with_older_targeted_core(self):
         for minimum in ('13.0', '13.0.0'):

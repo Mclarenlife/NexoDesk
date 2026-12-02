@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import plistlib
+import posixpath
 import re
 import shutil
 import subprocess
@@ -90,6 +91,33 @@ def normalize_arm64(binary):
     is_executable(binary)
 
 
+def is_system_path(value):
+    normalized = posixpath.normpath(value)
+    return any(normalized == root or normalized.startswith(root + '/')
+               for root in ('/usr/lib', '/System/Library'))
+
+
+def remove_build_host_rpaths(binary):
+    rpaths, _ = load_commands(binary)
+    removed = list(dict.fromkeys(value for value in rpaths
+                                if value.startswith('/') and not is_system_path(value)))
+    for value in removed:
+        # Remove only search directories. Actual load commands stay intact and
+        # must still resolve through system paths or the self-contained bundle.
+        run('install_name_tool', '-delete_rpath', value, binary)
+    return removed
+
+
+def print_macho_diagnostics(binaries, removed_rpaths):
+    for binary in sorted(binaries):
+        rpaths, minimum = load_commands(binary)
+        print('Mach-O ' + json.dumps({
+            'path': str(binary), 'architectures': run('lipo', '-archs', binary).split(),
+            'minimum_macos': minimum, 'rpaths': rpaths, 'dependencies': dependencies(binary),
+            'removed_build_host_rpaths': removed_rpaths.get(str(binary), []),
+        }, ensure_ascii=False), flush=True)
+
+
 def verify_links(app, main, binaries):
     records = []
     images = {}
@@ -105,14 +133,14 @@ def verify_links(app, main, binaries):
         links = dependencies(binary)
         images[binary.resolve()] = (local_rpaths, links, is_executable(binary))
         records.append({'path': binary.relative_to(app).as_posix(), 'architecture': 'arm64',
-                        'minimum_macos': minimum, 'dependencies': links})
+                        'minimum_macos': minimum, 'rpaths': local_rpaths, 'dependencies': links})
 
     def expand(value, loader, executable):
         if value == '@loader_path' or value.startswith('@loader_path/'):
             return loader.parent / value[len('@loader_path'):].lstrip('/')
         if value == '@executable_path' or value.startswith('@executable_path/'):
             return executable.parent / value[len('@executable_path'):].lstrip('/')
-        if value.startswith(('/System/Library/', '/usr/lib/')):
+        if is_system_path(value):
             return Path(value)
         # Absolute build-machine rpaths are not needed by this self-contained
         # bundle, and must not accidentally make a CI-only dependency resolve.
@@ -137,7 +165,7 @@ def verify_links(app, main, binaries):
         visited.add(context)
         loaded.add(binary)
         for link in links:
-            if link.startswith(('/System/Library/', '/usr/lib/')):
+            if link.startswith(('/System/Library/', '/usr/lib/')) and is_system_path(link):
                 continue  # System images can reside only in the dyld cache.
             if link.startswith('@rpath/'):
                 candidates = [folder / link[len('@rpath/'):] for folder in paths]
@@ -286,6 +314,10 @@ def main():
     # Flutter's engine can be universal; ship only the requested native slice.
     for binary in binaries:
         normalize_arm64(binary)
+    removed_rpaths = {str(binary): remove_build_host_rpaths(binary) for binary in binaries}
+    # Emit every image's data before strict validation so one bad path does not
+    # hide other dependency problems until another full CI run.
+    print_macho_diagnostics(binaries, removed_rpaths)
     records = verify_links(app, executable, binaries)
     essential = ['NEXODESK_UPSTREAM.json', 'Cargo.toml', 'Cargo.lock', 'src/nexodesk.rs', 'src/lib.rs',
                  'src/core_main.rs', 'src/flutter_ffi.rs', 'src/common.rs', 'src/bridge_generated.rs',
@@ -293,6 +325,9 @@ def main():
                  'flutter/lib/generated_bridge.dart', 'flutter/lib/generated_bridge.freezed.dart']
     record = {'product': 'NexoDesk', 'version': args.version, 'architecture': 'arm64',
               'build_host': build_host,
+              'removed_build_host_rpaths': {
+                  Path(path).relative_to(app).as_posix(): values
+                  for path, values in removed_rpaths.items() if values},
               'expected_engine_version': ENGINE_VERSION,
               'minimum_macos': MINIMUM_MACOS_TEXT, 'created_utc': datetime.now(timezone.utc).isoformat(),
               'features': ['flutter', 'screencapturekit'], 'hardware_codec': False,
