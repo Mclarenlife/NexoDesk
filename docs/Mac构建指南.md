@@ -67,13 +67,13 @@ Rust、Flutter 和 vcpkg 原生库继续按 macOS 12.3 编译，这些组件可�
 
 默认使用本机自用 ad-hoc 签名：关闭 hardened runtime，逐个从内向外签名，最后运行严格签名验证。它验证应用完整性，不具备 Developer ID 身份，也未通过 Apple 公证。Gatekeeper 首次打开的处理见 `Mac测试说明.md`。可以通过 `--signing-identity 'Developer ID Application: ...'` 使用已安装的签名身份；该分支开启 hardened runtime，但本脚本仍不申请、上传或宣称已完成公证。
 
-签名后，原生 Apple Silicon 构建会实际执行应用主程序的 `--version`，限时 20 秒，要求正常退出并准确输出 Rust 引擎版本 `1.5.3`。该命令在固定上游源码中先于远控服务和 Flutter 界面启动返回，不启动远控或请求录屏等系统权限。检查清除 `DYLD_*` 注入变量并使用临时工作目录；真实 stdout、stderr、退出码记入应用外的构建报告，不改动已签名资源。此检查证明签名后的程序能完成动态加载并进入 Rust 核心；应用包版本仍为 `0.2.0-preview`，不能替代双机功能测试。
+签名后，原生 Apple Silicon 构建会实际执行应用主程序的 `--version`，限时 20 秒，要求正常退出并准确输出 Rust 引擎版本 `1.5.3`。该命令在固定上游源码中先于远控服务和 Flutter 界面启动返回，不启动远控或请求录屏等系统权限。检查清除 `DYLD_*` 注入变量并使用临时工作目录；真实 stdout、stderr、退出码记入应用外的构建报告，不改动已签名资源。此检查证明签名后的程序能完成动态加载并进入 Rust 核心；应用包版本仍为 `0.3.0-preview`，不能替代双机功能测试。
 
 Intel 交叉构建无法执行 ARM64 成品，因此只在显式 `--cross-arm64` 且宿主为 x86_64 时跳过这项运行检查；架构、最低系统版本、依赖、签名和源码一致性检查照常执行。构建报告记录 `build_host.cross_compiled=true`、`smoke_check.status=not_run`、空退出码和原因，不写入已实测的 `engine_version`。必须由 M 芯片 Mac 验证首次启动及双机功能，不能将该备用构建称为启动测试通过。
 
 成功后 `dist/macos` 包含：
 
-- `NexoDesk-0.2.0-preview-macos-arm64.zip` 和 `.dmg`。
+- `NexoDesk-0.3.0-preview-macos-arm64.zip` 和 `.dmg`。
 - `SHA256SUMS.txt`、`-build.json`，覆盖 ZIP、DMG、构建报告与对应源码校验，并记录真实工具链、源码摘要、Mach-O 依赖和最终签名信息。
 - 带有 `NexoDesk.app` 的暂存目录，应用资源内保留上游许可和构建记录。
 - `package-macos-source.py` 生成的对应源码归档，包含本次补丁、依赖锁及生成桥接代码，排除 SDK、缓存、部署密钥和运行状态。

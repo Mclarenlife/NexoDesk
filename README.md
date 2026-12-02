@@ -17,9 +17,9 @@
 
 0.3 功能补全增加设置与安全页、可信设备登录、改密与会话撤销、用户登录自启动、辅助进程恢复、画质预设与连接指标、文件发送限速/历史/重试，以及自有签名更新与回滚。功能条件、验证范围和双机测试顺序见 [0.3 功能与验证](docs/0.3功能与验证.md)。
 
-使用 `dist/NexoDesk-0.2.0-preview-windows-x64.zip`，完整解压后打开 `NexoDesk.exe`。同目录保留 DLL、data 和随包组件。对应源码为 `dist/NexoDesk-0.2.0-preview-source.zip`，附 SHA-256 清单和核心构建记录。`dist/` 中此前的 `v0.1.0` 分包属于旧方案。
+从 [0.3 预览版下载页](https://github.com/Mclarenlife/NexoDesk/releases/tag/v0.3.0-preview) 下载 Windows ZIP，完整解压后打开 `NexoDesk.exe`。同目录保留 DLL、data 和随包组件。本地包为 `dist/NexoDesk-0.3.0-preview-windows-x64.zip`，对应源码为 `dist/NexoDesk-0.3.0-preview-source.zip`，附 SHA-256 清单和核心构建记录。
 
-Mac 使用 `dist/macos/NexoDesk-0.2.0-preview-macos-arm64.dmg`，把应用拖入“应用程序”。仅支持 Apple Silicon、macOS 13 或更新版本；也提供 ZIP 和对应源码。[本次 GitHub 构建产物](https://github.com/Mclarenlife/NexoDesk/actions/runs/46830065901/artifacts/15580732610)保留 14 天，本地文件不受此期限影响。首次打开和权限设置见 [Mac 测试说明](docs/Mac测试说明.md)，验证记录见 [Mac 源码构建记录](docs/Mac源码构建状态.md)。
+Mac 从同一下载页获取 ARM64 DMG，把应用拖入“应用程序”。仅支持 Apple Silicon、macOS 13 或更新版本；也提供 ZIP 和对应源码。本地文件位于 `dist/macos/0.3.0-preview/`。首次打开和权限设置见 [Mac 测试说明](docs/Mac测试说明.md)，验证记录见 [Mac 源码构建记录](docs/Mac源码构建状态.md)。
 
 ## 独立客户端的使用流程
 

@@ -1,6 +1,22 @@
 # macOS 源码构建记录与实机测试
 
-记录日期：2026-12-02。已补齐源码中的独立应用身份。本页记录源码配置和验证范围；具体安装包的编译、签名与启动检查结果以同包的 `NexoDesk-0.2.0-preview-macos-arm64-build.json` 为准。系统权限和双机功能仍需在自己的 Mac 上验收。
+最近验证：2026-12-03。本页记录源码配置和验证范围；具体安装包的编译、签名与启动检查结果以同版本的 `macos-arm64-build.json` 为准。系统权限和双机功能仍需在自己的 Mac 上验收。
+
+## 2026-12-03：0.3 功能补全版
+
+`0.3.0-preview` 对应业务源码提交 `1324e4845c215c9440af5cfebd151cc6087182df`。[原生 Apple Silicon 构建](https://github.com/Mclarenlife/NexoDesk/actions/runs/46932629148)全部 18 步成功。全仓 Go 竞态检查、Dart 分析、Rust 文件传输完成与公平限速测试通过；新增辅助程序、更新器与 Swift 钥匙串桥接均完成 ARM64 编译。
+
+最终应用中 25 个 Mach-O 均为 ARM64，最低系统版本 macOS 13；严格签名验证通过。签名后主程序 `--version` 实际退出码为 0，输出引擎版本 `1.5.3`，标准错误为空。应用包版本为 0.3.0，构建记录版本为 `0.3.0-preview`。下载后复核 GitHub artifact 摘要、25 个签名后二进制、可执行权限，以及对应源码归档中 1,313 个文件的摘要。
+
+[0.3 预览版下载页](https://github.com/Mclarenlife/NexoDesk/releases/tag/v0.3.0-preview)同时提供 DMG、ZIP、对应源码、构建报告与 SHA-256 清单；本地文件位于 `dist/macos/0.3.0-preview/`：
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `NexoDesk-0.3.0-preview-macos-arm64.dmg` | 40,080,647 | `dfef6b6d8aae85a0a162d565e270ea10f50e176d5771ae7380ea0c9d41f09624` |
+| `NexoDesk-0.3.0-preview-macos-arm64.zip` | 35,530,064 | `04db63db64a050b3a131755276133e04dcda2b86c913ddba2a4a1b0b80e744d5` |
+| `NexoDesk-0.3.0-preview-macos-arm64-source.zip` | 8,805,019 | `77732b0da06891b76097433403dbe2518c48752d3711d6b58dc9d0a17f4918fb` |
+
+此版本使用 ad-hoc 签名，未做 Apple Developer ID 公证。系统钥匙串实际交互、权限授权、Windows↔Mac 远控及双向文件传输仍按 [Mac 测试说明](Mac测试说明.md)由使用者实测；构建和命令行启动检查不替代双机验收。
 
 ## 2026-12-02 交付记录
 
